@@ -14,3 +14,7 @@ testdata
 examples/mvp/mvp.ducklake
 .env
 .DS_Store
+
+# Claude Code session data, including git worktrees (each with its own .venv
+# and build output) that must never be copied into the image.
+.claude/
