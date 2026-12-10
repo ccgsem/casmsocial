@@ -252,35 +252,9 @@ cd ~/Projects/casmsocial
 uv run --locked python --version
 ```
 
-Before updating, review `git status` and save your changes. With a clean working
-tree, use `git pull --ff-only`, then repeat the locked sync from Step 3. Keep
-`CC=mpicxx CXX=mpicxx` on installs that may build Repast. If switching from a
-no-MPI experiment, use a fresh terminal without `R4PY_NO_MPI` set.
-
-### Installation troubleshooting
-
-| Symptom | Next step |
-|---|---|
-| `brew` or `uv` not found | Reopen the terminal and complete the installer's shell-path instructions. Install Linux uv inside Ubuntu for WSL. |
-| `make` not found | Complete Xcode command-line tools installation on macOS; install `build-essential` in Ubuntu. |
-| `mpicxx` not found | Install the MPI packages for your platform, then check `mpicxx --version`. |
-| Repast compilation fails | Check the compiler wrapper and rerun Step 3 with both `CC` and `CXX`. Capture the first compiler error. |
-| MPI library or launcher mismatch | Use one MPI implementation for compilation and execution; ask the team before replacing an existing MPI. |
-| Certificate verification fails | uv uses system certificates. Ask IT about organization certificates; keep TLS verification enabled. In WSL, add the organization root to Ubuntu as in Step 2. If Homebrew Git alone fails, prefix the sync command with `PATH="/usr/bin:/bin:$PATH"` to select Apple's Git. |
-| `No time zone found with key America/New_York` | Install the time-zone database: `sudo apt install -y tzdata` in Ubuntu. |
-| DuckDB cannot download an extension | Check network access and organizational certificate/proxy settings. The first MVP build may need extension downloads. |
-| MVP reads unexpected data | Check `.env` and inherited `CASMSOCIAL_DUCKLAKE_URI`/data-path settings; use the local demo configuration. |
-| Missing files with `config/casmsocial.yaml` | That config needs its own dataset. Start with `make mvp`, which generates its inputs. |
-| Native Windows wheel rejected | Check Python 3.13, 64-bit x86 Python, and the `cp313`/`win_amd64` wheel filename. |
-
-When asking for help, share your OS, terminal type, exact command, and first
-error message. Omit credentials and private data. These instructions follow the
-current source and upstream installation guides. Steps 2–5 of the WSL path
-were run in a fresh Ubuntu 24.04 environment (2026-11-12) through a successful
-`make mvp`; the PowerShell setup and the native Windows path have not been
-tested on a Windows machine.
-
-## Configure your own data (after the MVP)
+On native Windows (no WSL or Docker), follow
+[docs/CASMSOCIAL_Native_Windows_Setup.md](docs/CASMSOCIAL_Native_Windows_Setup.md)
+instead. It covers a single-rank install and a two-rank Microsoft MPI install.
 
 For local runs against your own data, copy `.env.example` to `.env` and set
 `CASMSOCIAL_DATA_PATH` and `CASMSOCIAL_DUCKLAKE_PATH`.
