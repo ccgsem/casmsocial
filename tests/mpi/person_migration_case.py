@@ -2,6 +2,7 @@
 
 import json
 import sys
+from collections.abc import Mapping
 
 import repast4py.context as ctx
 from mpi4py import MPI
@@ -10,6 +11,12 @@ from casmsocial.activities import Act, make_plan
 from casmsocial.communication.types import CommMessage, MessageIntent, MessageKind, build_message_payload
 from casmsocial.person import BehaviorEngineV2, LLMBehaviorEngine, Person, ScheduleBehaviorEngine
 from casmsocial.place import PlacesProjectionV2
+
+
+def _jsonable(value):
+    """JSON fallback: stored memory traces are read-only mappings (MemoryRecord), not dicts; other values as lists."""
+    return dict(value) if isinstance(value, Mapping) else list(value)
+
 
 PLACES = (100, 200)
 
@@ -42,6 +49,15 @@ def seed_cognitive_state(person):
     cognition.stress = 0.42
     cognition.last_llm_tick = 6
     cognition.last_llm_summary = "persona says stay in"
+    cognition.profile_priors = (
+        {
+            "profile_id": "pod-7",
+            "prior_name": "risk_sensitivity",
+            "prior_value": 0.8,
+            "prior_payload": '{"persona_value": 0.6}',
+            "uncertainty": None,
+        },
+    )
     person.receive(message(person, "inbox-1"))
     person.recent_messages = [message(person, "recent-1")]
     person.queue_message_intent(
@@ -75,6 +91,7 @@ def describe(person):
             stress=cognition.stress,
             last_llm_tick=cognition.last_llm_tick,
             last_llm_summary=cognition.last_llm_summary,
+            profile_priors=cognition.profile_priors,
         )
     return record
 
@@ -110,7 +127,7 @@ def main():
 
     gathered = comm.gather({"sent": sent, "received": received}, root=0)
     if rank == 0:
-        print(json.dumps({"sent": gathered[0]["sent"], "received": gathered[1]["received"]}, default=list))
+        print(json.dumps({"sent": gathered[0]["sent"], "received": gathered[1]["received"]}, default=_jsonable))
 
 
 def synchronize():
