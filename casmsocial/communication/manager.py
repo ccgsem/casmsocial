@@ -35,7 +35,7 @@ class CommunicationManager:
                 logger.debug(f"Skipping message intent for missing sender {intent.sender_uid}")
                 continue
 
-            sender_place_id = getattr(sender, "rank_place_id", sender.place_id)
+            sender_place_id = _routing_place_id(sender)
             message = self._create_message(intent=intent, sender_place_id=sender_place_id, tick=tick)
             destination_rank = self._rank_for_receiver(message, model)
 
@@ -162,7 +162,7 @@ class CommunicationManager:
         if receiver is None:
             return False
 
-        receiver_place_id = getattr(receiver, "rank_place_id", receiver.place_id)
+        receiver_place_id = _routing_place_id(receiver)
         return receiver_place_id == sender_place_id
 
     def _rank_for_receiver(self, message: CommMessage, model=None) -> int:
@@ -182,6 +182,19 @@ class CommunicationManager:
         if owner is not None:
             return int(owner)
         return message.receiver_uid[2]
+
+
+def _routing_place_id(agent) -> int | None:
+    """Return the place id used for routing: ``rank_place_id``, else ``place_id``.
+
+    Looked up lazily. ``getattr(agent, "rank_place_id", agent.place_id)``
+    evaluates ``agent.place_id`` first, so it raised for agents that have
+    ``rank_place_id`` but no ``place_id``, such as a broadcast messenger.
+    """
+    place_id = getattr(agent, "rank_place_id", None)
+    if place_id is None:
+        place_id = getattr(agent, "place_id", None)
+    return place_id
 
 
 def message_to_dict(message: CommMessage) -> dict:
