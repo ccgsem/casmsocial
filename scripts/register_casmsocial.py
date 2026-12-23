@@ -163,6 +163,8 @@ def _parameter_schema() -> dict[str, Any]:
         "type": "object",
         "properties": {
             "random.seed": {"type": "integer", "default": 42},
+            # Viewers label ticks as clock times from it (agent_log time_display).
+            "start.datetime": {"type": "string", "default": "2025-06-02 00:00:00"},
             "duration.hours": {"type": "integer", "minimum": 1, "default": 168},
             "time.step.minutes": {"type": "integer", "minimum": 1, "default": 60},
             "observers.schedule_occupancy_log.enabled": {"type": "boolean", "default": False},
@@ -273,6 +275,7 @@ def _output_descriptors() -> dict[str, Any]:
                 "row_semantics": "entity_snapshot",
                 "entity_id_field": "agent_id",
                 "time": time,
+                "time_display": {"kind": "clock", "origin_param": "start.datetime"},
                 "spatial": {
                     "kind": "geographic",
                     "datum": "WGS84",
