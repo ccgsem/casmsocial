@@ -8,26 +8,30 @@ source:
   ducklake_catalog: data/datalakehouse/metadata.sqlite
   ducklake_storage: data/datalakehouse/storage
   export_method: "DuckLake catalog export using DuckDB COPY to Parquet with ZSTD compression."
+corrections:
+  - date: "2026-12-23"
+    table: activities_1000_households
+    change: "Set sp_act_id, latitude, and longitude of the 3,679 home activities (activity_id 0) to each household's sp_home_id place. The export's home activities did not match its households, so everyone moved to another home in the first hour. Other rows and columns are unchanged."
 intended_deployments:
   - local_ducklake_data_datalakehouse
   - production_ducklake_postgres_catalog_s3_storage
 data_classification:
-  status: pending_data_owner_approval
+  status: approved_for_public_release
   approval:
     owner: "not recorded"
-    decision: "not recorded"
+    decision: "approved for public release as part of the initial Public Release System (PRS) approval for casmsocial (PRS 26-1280), as reported by the project team on 2026-12-23"
     decision_date: null
-    evidence_uri: ""
+    evidence_uri: "PRS 26-1280"
   current_sharing_boundary:
     use: "casmsocial deployment testing, CI smoke validation, and adapter-pattern documentation."
     known_repository_locations:
       - "github.com/ccgsem/casmsocial"
       - "gitlab.mitre.org/livingpopulation/casmsocial"
-    broader_redistribution: "Do not mirror, publish as a release asset, package into downstream artifacts, or use as an approved public dataset until data-owner approval is recorded in this manifest."
-    approval_update_required: "Before wider reuse, update data_classification.status, approval.owner, approval.decision, approval.decision_date, and approval.evidence_uri."
+    broader_redistribution: "Approved for public release. This covers this 1,000-household sample only, not the full Wake County population datasets."
+    approval_update_required: "Still to be recorded: approval.owner and approval.decision_date."
   notes:
     - "Synthetic population fixture with demographic, household, activity, and place records."
-    - "Includes precise coordinate/location fields; maintain the sharing boundary above until data-owner approval is recorded."
+    - "Includes precise coordinate/location fields."
 tables:
   - name: persons_1000_households
     source_table: wake_county_heat.persons_1000_households
@@ -146,8 +150,8 @@ tables:
     format: parquet
     compression: zstd
     rows: 5264
-    size_bytes: 80726
-    sha256: c38d14be341a94fc2410ab6359b4a4dff7dbdc1f8fb72eeb253439e3c9a29411
+    size_bytes: 75289
+    sha256: 65788af3dd7f61a5f51d642f0ec6fdcb04cb893e82168f460e173c83b35ad6e1
     columns:
       - name: sp_id
         type: "INTEGER"

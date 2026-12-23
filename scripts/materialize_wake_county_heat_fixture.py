@@ -262,8 +262,31 @@ def read_fixture_manifest(fixture_path: Path = DEFAULT_FIXTURE_PATH) -> FixtureM
     )
 
 
+def _check_home_activities(conn: duckdb.DuckDBPyConnection, tables: Mapping[str, Path]) -> None:
+    """Require home activities (activity_id 0) to be at the person's household home.
+
+    The model starts people at their household's home and then follows their
+    activities, so a mismatch makes everyone move house in the first hour.
+    """
+    names = ("activities_1000_households", "persons_1000_households", "hh_1000_households")
+    if not all(name in tables for name in names):
+        return
+    row = conn.execute(
+        """
+        SELECT COUNT(*)
+        FROM read_parquet(?) AS act
+        LEFT JOIN read_parquet(?) AS person ON person.sp_id = act.sp_persons_id
+        LEFT JOIN read_parquet(?) AS hh ON hh.sp_id = person.sp_hh_id
+        WHERE act.activity_id = 0 AND act.sp_act_id IS DISTINCT FROM hh.sp_home_id
+        """,
+        [str(tables[name]) for name in names],
+    ).fetchone()
+    mismatched = int(row[0]) if row is not None else 0
+    _require(mismatched == 0, f"{mismatched} home activities are not at the person's household home (sp_home_id)")
+
+
 def validate_fixture(fixture_path: Path = DEFAULT_FIXTURE_PATH) -> FixtureManifest:
-    """Validate fixture checksums, row counts, and DuckDB-visible schemas."""
+    """Validate fixture checksums, row counts, DuckDB-visible schemas, and home places."""
     fixture = read_fixture_manifest(fixture_path)
     conn = duckdb.connect(":memory:")
     try:
@@ -277,6 +300,7 @@ def validate_fixture(fixture_path: Path = DEFAULT_FIXTURE_PATH) -> FixtureManife
             _require(actual_rows == table.rows, f"{table.name} row mismatch: {actual_rows} != {table.rows}")
             actual_columns = _describe_parquet(conn, table.path)
             _require(actual_columns == table.columns, f"{table.name} schema mismatch")
+        _check_home_activities(conn, {table.name: table.path for table in fixture.tables})
     finally:
         conn.close()
     return fixture

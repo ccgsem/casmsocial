@@ -111,16 +111,44 @@ def test_validate_fixture_rejects_checksum_mismatch(tmp_path: Path) -> None:
         materializer.validate_fixture(fixture_path)
 
 
-def test_committed_fixture_records_pending_data_approval_boundary() -> None:
+def test_committed_fixture_records_public_release_approval() -> None:
     manifest_path = Path("testdata/wake_county_heat_1000_households/manifest.yaml")
     manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
     classification = manifest["data_classification"]
 
-    assert classification["status"] == "pending_data_owner_approval"
-    assert classification["approval"]["decision"] == "not recorded"
-    assert classification["approval"]["evidence_uri"] == ""
+    assert classification["status"] == "approved_for_public_release"
+    assert classification["approval"]["decision"].startswith("approved for public release")
     assert "github.com/ccgsem/casmsocial" in classification["current_sharing_boundary"]["known_repository_locations"]
-    assert "Do not mirror" in classification["current_sharing_boundary"]["broader_redistribution"]
+
+
+def test_committed_fixture_is_valid() -> None:
+    """Includes that everyone's home activities are at their household's home."""
+    materializer.validate_fixture()
+
+
+@pytest.mark.parametrize(("activity_home", "person_household"), [(8, 100), (7, 999)])
+def test_home_activity_must_be_at_the_household_home(tmp_path: Path, activity_home: int, person_household: int) -> None:
+    def write(home: int, household: int) -> dict[str, Path]:
+        rows = {
+            "activities_1000_households": [
+                {"sp_persons_id": 1, "activity_id": 0, "sp_act_id": home},
+                {"sp_persons_id": 1, "activity_id": 1, "sp_act_id": 50},
+            ],
+            "persons_1000_households": [{"sp_id": 1, "sp_hh_id": household}],
+            "hh_1000_households": [{"sp_id": 100, "sp_home_id": 7}],
+        }
+        paths = {name: tmp_path / f"{name}.parquet" for name in rows}
+        for name, path in paths.items():
+            pq.write_table(pa.Table.from_pylist(rows[name]), path)
+        return paths
+
+    conn = duckdb.connect(":memory:")
+    try:
+        materializer._check_home_activities(conn, write(7, 100))
+        with pytest.raises(materializer.WakeCountyHeatFixtureError, match="1 home activities"):
+            materializer._check_home_activities(conn, write(activity_home, person_household))
+    finally:
+        conn.close()
 
 
 def test_get_ducklake_postgres_s3_connection_attaches_catalog(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -59,8 +59,8 @@ For containerized S3 storage, the endpoint should be the Docker service name and
 This fixture contains synthetic population, household, activity, and place
 records. It also includes precise coordinate/location fields.
 
-The current manifest status is `pending_data_owner_approval`. Use the fixture
-for casmsocial deployment testing, CI smoke validation, and adapter-pattern
-documentation only. Do not mirror it, publish it as a release asset, package it
-into downstream artifacts, or treat it as an approved public dataset until the
-data owner decision, date, and evidence URI are recorded in `manifest.yaml`.
+The project team reports that this 1,000-household sample was included in the
+initial Public Release System (PRS) approval for casmsocial, PRS 26-1280, and the
+manifest status is `approved_for_public_release`. The approval does not cover the
+full Wake County population datasets. The approver and decision date are still to
+be recorded in `manifest.yaml`.
