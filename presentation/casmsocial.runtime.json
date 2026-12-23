@@ -1,18 +1,22 @@
 {
-  "contract_version": "runtime-6",
+  "contract_version": "runtime-7",
   "model_ref": {
     "model_name": "casmsocial",
     "model_version": "2.11.1"
   },
-  "presentation_revision": "casmsocial-r2",
-  "scientific_contract_digest": "sha256:179a3efa216a998ef50910aa6fd5deff5773593088f4c00ea65147ac7d3bd081",
+  "presentation_revision": "casmsocial-r3",
+  "scientific_contract_digest": "sha256:3435885c3dea715ad44fa519f4c3837f95b16cc222a55b440d3e1ca5aa5abe4e",
   "required_components": [
     {
       "component_id": "scalar-form",
       "version": "1.0.0"
     },
     {
-      "component_id": "table",
+      "component_id": "geographic-points",
+      "version": "1.2.0"
+    },
+    {
+      "component_id": "summary",
       "version": "1.0.0"
     },
     {
@@ -20,12 +24,8 @@
       "version": "1.0.0"
     },
     {
-      "component_id": "summary",
+      "component_id": "table",
       "version": "1.0.0"
-    },
-    {
-      "component_id": "geographic-points",
-      "version": "1.1.0"
     }
   ],
   "panels": [
@@ -58,17 +58,54 @@
       ]
     },
     {
-      "panel_id": "occupancy-now",
+      "panel_id": "agent_log-map",
+      "component_id": "geographic-points",
+      "component_version": "1.2.0",
+      "title": "Where people are",
+      "channel": "agent_log",
+      "entity_id_field": "agent_id",
+      "time_field": "tick",
+      "latitude_field": "y",
+      "longitude_field": "x",
+      "initial_time": {
+        "at": 720
+      },
+      "missing_coordinates": "omit_and_count",
+      "time_selection": "all_times",
+      "aggregation": {
+        "default": "grid",
+        "options": [
+          {
+            "id": "grid",
+            "kind": "grid",
+            "cell_degrees": 0.01
+          }
+        ]
+      },
+      "shade": {
+        "by": "count",
+        "breaks": [
+          1,
+          5,
+          20
+        ]
+      }
+    },
+    {
+      "panel_id": "schedule_occupancy-latest",
       "component_id": "summary",
       "component_version": "1.0.0",
       "title": "Occupancy at the latest tick",
       "channel": "schedule_occupancy",
       "time_field": "tick",
-      "selection": "latest_fetched_time",
       "metrics": [
         {
           "field": "active_person_count",
           "label": "Active people"
+        },
+        {
+          "field": "active_place_count",
+          "label": "Active places"
         },
         {
           "field": "co_located_person_count",
@@ -77,11 +114,20 @@
         {
           "field": "max_place_occupancy",
           "label": "Largest place occupancy"
+        },
+        {
+          "field": "in_person_interaction_count",
+          "label": "In-person interactions"
+        },
+        {
+          "field": "remote_message_count",
+          "label": "Remote messages"
         }
-      ]
+      ],
+      "selection": "latest_fetched_time"
     },
     {
-      "panel_id": "occupancy-over-time",
+      "panel_id": "schedule_occupancy-trend",
       "component_id": "time-series",
       "component_version": "1.0.0",
       "title": "Scheduled occupancy over time",
@@ -91,6 +137,10 @@
         {
           "field": "active_person_count",
           "label": "Active people"
+        },
+        {
+          "field": "active_place_count",
+          "label": "Active places"
         },
         {
           "field": "co_located_person_count",
@@ -111,20 +161,7 @@
       ]
     },
     {
-      "panel_id": "agents-map",
-      "component_id": "geographic-points",
-      "component_version": "1.1.0",
-      "title": "Agent locations",
-      "channel": "agent_log",
-      "entity_id_field": "agent_id",
-      "time_field": "tick",
-      "latitude_field": "y",
-      "longitude_field": "x",
-      "initial_time": "latest_fetched",
-      "missing_coordinates": "omit_and_count"
-    },
-    {
-      "panel_id": "agents",
+      "panel_id": "agent_log-table",
       "component_id": "table",
       "component_version": "1.0.0",
       "title": "Agent log",
@@ -143,21 +180,21 @@
           "label": "Agent"
         },
         {
-          "field": "place_id",
-          "label": "Place"
-        },
-        {
           "field": "x",
           "label": "Longitude (x)"
         },
         {
           "field": "y",
           "label": "Latitude (y)"
+        },
+        {
+          "field": "place_id",
+          "label": "Place"
         }
       ]
     },
     {
-      "panel_id": "occupancy-table",
+      "panel_id": "schedule_occupancy-table",
       "component_id": "table",
       "component_version": "1.0.0",
       "title": "Scheduled occupancy",
@@ -176,6 +213,10 @@
           "label": "Active people"
         },
         {
+          "field": "active_place_count",
+          "label": "Active places"
+        },
+        {
           "field": "co_located_person_count",
           "label": "Co-located people"
         },
@@ -192,13 +233,25 @@
           "label": "Remote messages"
         },
         {
+          "field": "places_with_1_person",
+          "label": "Places with 1 person"
+        },
+        {
+          "field": "places_with_2_to_4_people",
+          "label": "Places with 2 to 4 people"
+        },
+        {
+          "field": "places_with_5_to_9_people",
+          "label": "Places with 5 to 9 people"
+        },
+        {
           "field": "places_with_10_or_more_people",
           "label": "Places with 10+ people"
         }
       ]
     },
     {
-      "panel_id": "interactions",
+      "panel_id": "social_interactions-table",
       "component_id": "table",
       "component_version": "1.0.0",
       "title": "Social interactions",

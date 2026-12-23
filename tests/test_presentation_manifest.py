@@ -56,7 +56,7 @@ def test_manifest_binds_only_declared_channels_views_and_fields():
                 spatial["latitude_field"],
             )
             # x/y are nullable, so the map must declare how missing coordinates are shown.
-            assert (panel["component_version"], panel["missing_coordinates"]) == ("1.1.0", "omit_and_count")
+            assert (panel["component_version"], panel["missing_coordinates"]) == ("1.2.0", "omit_and_count")
         else:
             assert panel["time_field"] == descriptor["time"]["field"]
             assert {m["field"] for m in panel["metrics"]} <= set(descriptor["metrics"])
