@@ -21,9 +21,11 @@ records. It also contains coordinate/location fields.
 
 ## Data Approval Status
 
-The project team reports that the fixture is approved for public release, and the
-manifest status is `approved_for_public_release`. The approver, decision date,
-and evidence URI are still to be recorded in `manifest.yaml`.
+The project team reports that this 1,000-household sample was included in the
+initial Public Release System (PRS) approval for casmsocial, PRS 26-1280, and the
+manifest status is `approved_for_public_release`. The approval does not cover the
+full Wake County population datasets. The approver and decision date are still to
+be recorded in `manifest.yaml`.
 
 ## Home Places
 
