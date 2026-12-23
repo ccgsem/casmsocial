@@ -21,14 +21,16 @@ records. It also contains coordinate/location fields.
 
 ## Data Approval Status
 
-The current manifest status is `pending_data_owner_approval`. The fixture is
-used for casmsocial deployment testing, CI smoke validation, and adapter-pattern
-documentation. Its known repository locations are recorded in
-`manifest.yaml`.
+The project team reports that the fixture is approved for public release, and the
+manifest status is `approved_for_public_release`. The approver, decision date,
+and evidence URI are still to be recorded in `manifest.yaml`.
 
-Until the data owner decision, date, and evidence URI are recorded in the
-manifest, do not mirror the fixture, publish it as a release asset, package it
-into downstream artifacts, or treat it as an approved public dataset.
+## Home Places
+
+A home activity (`activity_id` 0) must be at the `sp_home_id` of the person's
+household, because the model starts people there. The loader rejects a fixture
+where they differ. The July 2026 export had this mismatch for everyone; the
+manifest's `corrections` entry records the repair.
 
 ## Fixture Package
 
