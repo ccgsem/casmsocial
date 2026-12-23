@@ -346,9 +346,10 @@ generic GUI uses these together with the reviewed manifest in
 series and latest-tick summary, and tables. `agent_log` `x`/`y` are the
 longitude/latitude (WGS84 degrees) of each person's current place, so they
 follow moves; they are null when the place has no coordinates or is not known
-on the logging rank. The GUI shows them in the agent table and on an agent
-location map (casmservice runtime-6 `geographic-points@1.1.0`), which leaves
-rows without coordinates off the map and says how many. `agent_log` also
+on the logging rank. The GUI shows them in the agent table and on a map of
+people per 0.01 degree cell at every hour of the run (`geographic-points@1.2.0`),
+which leaves rows without coordinates off the map and says how many. The
+manifest needs a casmservice with `runtime-7`. `agent_log` also
 declares the `casmsocial.agent_log.v2` schema contract, which is the default
 AgentLogger columns. casmservice applies it to every catalog run, so reads of
 completed runs return the runner's exact Arrow schema (int32 `tick`/`rank`,
