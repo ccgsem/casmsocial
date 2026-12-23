@@ -100,11 +100,23 @@ def test_parameter_defaults_match_casmpop_defaults():
     parameters = _build_model_record(_version(), "")["model_parameters_schema"]["properties"]
     assert {name: spec["default"] for name, spec in parameters.items()} == {
         "random.seed": 42,
+        "start.datetime": "2025-06-02 00:00:00",
         "duration.hours": 168,
         "time.step.minutes": 60,
         "observers.schedule_occupancy_log.enabled": False,
         "observers.social_interaction_log.enabled": False,
     }
+
+
+def test_agent_log_clock_starts_at_the_models_own_default():
+    """The map's clock must match the calendar a run uses when nothing sets it."""
+    from casmsocial.casmpop import CasmPop
+
+    model = _build_model_record(_version(), "")
+    display = model["model_metadata"]["output_descriptors"]["channels"]["agent_log"]["time_display"]
+    assert display == {"kind": "clock", "origin_param": "start.datetime"}
+    declared = model["model_parameters_schema"]["properties"]["start.datetime"]
+    assert declared == {"type": "string", "default": CasmPop.get_default_parameters()["start.datetime"]}
 
 
 def test_agent_log_declares_the_default_logger_schema_contract():
