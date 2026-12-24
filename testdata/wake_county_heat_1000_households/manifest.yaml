@@ -18,9 +18,9 @@ intended_deployments:
 data_classification:
   status: approved_for_public_release
   approval:
-    owner: "not recorded"
-    decision: "approved for public release as part of the initial Public Release System (PRS) approval for casmsocial (PRS 26-1280), as reported by the project team on 2026-12-23"
-    decision_date: null
+    owner: "MITRE public release reviewer for PRS 26-1280"
+    decision: "approved for public release as part of the initial Public Release System (PRS) approval for casmsocial (PRS 26-1280). The reviewer asked about this fixture specifically, the project team confirmed that it had no concerns with releasing the synthetic data, and the reviewer then approved the release."
+    decision_date: "2026-08-13"
     evidence_uri: "PRS 26-1280"
   current_sharing_boundary:
     use: "casmsocial deployment testing, CI smoke validation, and adapter-pattern documentation."
@@ -28,7 +28,6 @@ data_classification:
       - "github.com/ccgsem/casmsocial"
       - "gitlab.mitre.org/livingpopulation/casmsocial"
     broader_redistribution: "Approved for public release. This covers this 1,000-household sample only, not the full Wake County population datasets."
-    approval_update_required: "Still to be recorded: approval.owner and approval.decision_date."
   notes:
     - "Synthetic population fixture with demographic, household, activity, and place records."
     - "Includes precise coordinate/location fields."

@@ -118,6 +118,7 @@ def test_committed_fixture_records_public_release_approval() -> None:
 
     assert classification["status"] == "approved_for_public_release"
     assert classification["approval"]["decision"].startswith("approved for public release")
+    assert classification["approval"]["decision_date"] == "2026-08-13"
     assert "github.com/ccgsem/casmsocial" in classification["current_sharing_boundary"]["known_repository_locations"]
 
 
