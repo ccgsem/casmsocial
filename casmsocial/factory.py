@@ -102,9 +102,9 @@ def load_models_from_dotenv() -> None:
     """load models from a list of modules"""
     import os
 
-    import dotenv
+    from casmsocial.run_dotenv import load_run_dotenv
 
-    dotenv.load_dotenv()
+    load_run_dotenv()
     model_env = os.getenv("CASMSOCIAL_MODELS", "")
     model_list = [model.strip() for model in model_env.split(",") if model.strip()]
     for model in model_list:

@@ -283,7 +283,10 @@ tested on a Windows machine.
 ## Configure your own data (after the MVP)
 
 For local runs against your own data, copy `.env.example` to `.env` and set
-`CASMSOCIAL_DATA_PATH` and `CASMSOCIAL_DUCKLAKE_PATH`.
+`CASMSOCIAL_DATA_PATH` and `CASMSOCIAL_DUCKLAKE_PATH`. casmsocial uses the first
+`.env` it finds searching upward from the folder you run it from, so a model
+repository built on casmsocial keeps its own. Variables already set in the shell
+win over the file.
 
 By default the DuckLake catalog is the SQLite file
 `$CASMSOCIAL_DUCKLAKE_PATH/metadata.sqlite`. Set `CASMSOCIAL_DUCKLAKE_URI` to
