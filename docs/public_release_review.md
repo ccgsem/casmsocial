@@ -1,8 +1,9 @@
 # Public Release Review Handoff
 
 This page records the CASMSocial project team's response to the final package
-review comments. It describes a review candidate, not an authorization to
-publish the package.
+review comments. The reviewer approved the release under PRS 26-1280 on
+2026-08-13. Apart from the maintenance record, the sections below are kept as
+they were written for the review candidate, before that approval.
 
 ## Review Target
 
@@ -29,7 +30,8 @@ code, data, and license change before this handoff document was added.
 
 | Date | Change | Validation and disposition |
 |---|---|---|
-| 2026-12-23 | Wake County fixture: home activities repaired to match household homes (3,679 rows, places already in the fixture), and its public release approval noted in the manifest. The project team reports that the fixture was included in the initial PRS approval for casmsocial, PRS 26-1280. | The loader now rejects a home mismatch. The approver and decision date are still to be recorded. The sections below describe the original review candidate. |
+| 2026-12-24 | Recorded the outcome of the PRS 26-1280 review: the reviewer asked whether there was any concern with releasing the Wake County fixture, the project team confirmed that there was none, and the reviewer approved the release on 2026-08-13. | Confirmed by the PRS approval notice. The approval predates the fixture repair of 2026-12-23. |
+| 2026-12-23 | Wake County fixture: home activities repaired to match household homes (3,679 rows, places already in the fixture), and its public release approval noted in the manifest. The project team reports that the fixture was included in the initial PRS approval for casmsocial, PRS 26-1280. | The loader now rejects a home mismatch. The sections below describe the original review candidate. |
 | 2026-09-17 | CASMSim runtime extraction (pending PR): CASMSocial now consumes the public `casmsim` v1.0.0 runtime, pinned to commit `5024bb25`. The generic loopback gRPC runner, Arrow Flight transport, broker, generated protocol stubs, and Repast adapter were removed from this repository. | CASMSocial retains the model-specific adapter, `casmsocial-runner` launcher, and legacy import compatibility shims. Focused gRPC/Flight/compatibility validation: 17 passed. No datasets, license changes, or new distribution channels were introduced. The CASMSim public spin-off is covered by the ongoing-community approval under PRS 26-1280. |
 | 2026-09-06 | [PR #5](https://github.com/ccgsem/casmsocial/pull/5): model-owned observation snapshots for the existing Arrow transport, and configured model-plugin loading before gRPC runner model construction. | Merged to `main` as squash commit `7405fb1` after both required CI jobs (`Check and test` and `Docker build (prod)`) completed successfully. Local validation: 396 passed, 2 skipped. The candidate changed only four source/test files; it included no datasets, private paths, license changes, or dependency changes. |
 

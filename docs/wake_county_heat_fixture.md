@@ -21,11 +21,11 @@ records. It also contains coordinate/location fields.
 
 ## Data Approval Status
 
-The project team reports that this 1,000-household sample was included in the
-initial Public Release System (PRS) approval for casmsocial, PRS 26-1280, and the
-manifest status is `approved_for_public_release`. The approval does not cover the
-full Wake County population datasets. The approver and decision date are still to
-be recorded in `manifest.yaml`.
+This 1,000-household sample was included in the initial Public Release System
+(PRS) approval for casmsocial, PRS 26-1280, dated 2026-08-13, and the manifest
+status is `approved_for_public_release`. The reviewer asked about this sample
+specifically before approving the release. The approval does not cover the full
+Wake County population datasets.
 
 ## Home Places
 
