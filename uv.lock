@@ -191,7 +191,7 @@ wheels = [
 [[package]]
 name = "casmsim"
 version = "1.0.0"
-source = { git = "https://github.com/ccgsem/casmsim.git?rev=b4a08fe5c56d392087c6881fa84a0f61cc1a8668#b4a08fe5c56d392087c6881fa84a0f61cc1a8668" }
+source = { git = "https://github.com/ccgsem/casmsim.git?rev=8ce6291eb5eb1ef08ebe7c90668add7727808ea7#8ce6291eb5eb1ef08ebe7c90668add7727808ea7" }
 dependencies = [
     { name = "grpcio" },
     { name = "protobuf" },
@@ -260,7 +260,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "anthropic", marker = "extra == 'remote'", specifier = ">=0.109.2" },
-    { name = "casmsim", git = "https://github.com/ccgsem/casmsim.git?rev=b4a08fe5c56d392087c6881fa84a0f61cc1a8668" },
+    { name = "casmsim", git = "https://github.com/ccgsem/casmsim.git?rev=8ce6291eb5eb1ef08ebe7c90668add7727808ea7" },
     { name = "duckdb", specifier = ">=2.0.1,<3" },
     { name = "geopandas", marker = "extra == 'data-builder'", specifier = ">=1.1.3" },
     { name = "grpcio", specifier = ">=1.83.0" },
