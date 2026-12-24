@@ -70,7 +70,7 @@ partitioning = [
 system-certs = true
 
 [tool.uv.sources]
-casmsim = { git = "https://github.com/ccgsem/casmsim.git", rev = "b4a08fe5c56d392087c6881fa84a0f61cc1a8668" }
+casmsim = { git = "https://github.com/ccgsem/casmsim.git", rev = "8ce6291eb5eb1ef08ebe7c90668add7727808ea7" }
 torch = { index = "pytorch-cpu" }
 
 [[tool.uv.index]]
