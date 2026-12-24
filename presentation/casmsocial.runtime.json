@@ -2,10 +2,10 @@
   "contract_version": "runtime-7",
   "model_ref": {
     "model_name": "casmsocial",
-    "model_version": "2.11.2"
+    "model_version": "2.11.3"
   },
-  "presentation_revision": "casmsocial-r4",
-  "scientific_contract_digest": "sha256:675526418e1b90a70a425315b060409dabeac2d1fb99c722f6f288829b913455",
+  "presentation_revision": "casmsocial-r5",
+  "scientific_contract_digest": "sha256:3a5651d7bee0259f041a512117a653911c0c1749e23509b4a89d1e3d166709c6",
   "required_components": [
     {
       "component_id": "scalar-form",
