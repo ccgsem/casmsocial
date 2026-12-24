@@ -26,7 +26,6 @@ import pyarrow.compute as pc
 import pyarrow.dataset as ds
 import repast4py
 import repast4py.random
-from dotenv import load_dotenv
 from loguru import logger
 from mpi4py import MPI
 from numpy.random import Generator
@@ -68,6 +67,7 @@ from casmsocial.person import (
 )
 from casmsocial.place import Place, PlaceData, PlacesProjectionV2
 from casmsocial.road_network import RoadNetwork
+from casmsocial.run_dotenv import load_run_dotenv
 from casmsocial.sim_time import SimTime
 from casmsocial.social_interactions import PresenceInterval, SocialTie, generate_in_person_events
 
@@ -1267,7 +1267,7 @@ class CasmPop(Model):
 
         # create the schedule
         self.runner = schedule.init_schedule_runner(self.comm)
-        self.runner.schedule_event(0, self.build_context)
+        self.runner.schedule_event(0, self._initialize_run)
         self.runner.schedule_repeating_event(1, 1, self.step)
         self.runner.schedule_stop(self.params["ticks"])
         self.runner.schedule_end_event(self.at_end)
@@ -1402,7 +1402,7 @@ class CasmPop(Model):
 
     def _set_data_resources(self) -> None:
         # the data input path should be defined by $CASMSOCIAL_DATA_PATH
-        load_dotenv()  # load environment variables from .env file if it exists
+        load_run_dotenv()  # load the .env found from the working directory, if any
 
         # check if the data path is set and valid
         data_path = os.environ.get("CASMSOCIAL_DATA_PATH")
@@ -1908,6 +1908,32 @@ class CasmPop(Model):
             self.params["parallel.agents.enabled"] = False
         if "parallel.agents.min_threshold" not in self.params:
             self.params["parallel.agents.min_threshold"] = 1000000
+
+    def _initialize_run(self) -> None:
+        """Build the context, then set up the environment, before the first step."""
+        self.build_context()
+        self.setup_environment()
+
+    def setup_environment(self) -> None:
+        """Set up the registered environment, once per model.
+
+        A run calls this after ``build_context()`` returns, so everything a
+        derived model builds there already exists. A derived model that needs
+        its environment set up earlier can call this from its own
+        ``build_context()``; the later call then does nothing. Calling
+        ``environment.setup()`` directly is not tracked, so it would run twice.
+        """
+        environment = self.get_environment()
+        if self.__dict__.get("_active_environment") is environment:
+            return
+        self._time_phase("startup.setup_environment", environment.setup)
+        self._active_environment = environment
+
+    def _teardown_environment(self) -> None:
+        """Tear down the environment, if this model set it up."""
+        environment = self.__dict__.pop("_active_environment", None)
+        if environment is not None:
+            self._time_phase("shutdown.teardown_environment", environment.teardown)
 
     def build_context(self) -> None:
         """
@@ -4363,6 +4389,8 @@ class CasmPop(Model):
         perf_stats = self.get_parallel_performance_stats()
         if perf_stats and self.rank == 0:
             logger.info(f"Parallel processing performance stats: {perf_stats}")
+
+        self._teardown_environment()
 
         self._log_phase_timing_summary()
 

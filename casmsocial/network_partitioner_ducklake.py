@@ -43,11 +43,11 @@ import duckdb
 import networkx as nx
 import pandas as pd
 import typer
-from dotenv import load_dotenv
 from loguru import logger
 
 from casmsocial.data_utilities import check_if_table_exists, quote_table_identifier
 from casmsocial.ducklake_utils import ducklake_catalog_uri_from_env, get_ducklake_connection
+from casmsocial.run_dotenv import load_run_dotenv
 
 
 class NetworkPartitionerError(Exception):
@@ -822,7 +822,7 @@ def main(
             --n-ranks 2,4,8 \\
             --output-table partitions.metis_place_partitions
     """
-    load_dotenv()
+    load_run_dotenv()
 
     if ducklake_path is None:
         ducklake_path = os.environ.get("CASMSOCIAL_DUCKLAKE_PATH")

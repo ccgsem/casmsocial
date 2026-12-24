@@ -1,8 +1,7 @@
 import builtins
 
-import dotenv
-
 import casmsocial.factory as factory_mod
+import casmsocial.run_dotenv as run_dotenv
 
 
 def test_load_models_from_dotenv_ignores_missing_env_var(monkeypatch):
@@ -16,7 +15,7 @@ def test_load_models_from_dotenv_ignores_missing_env_var(monkeypatch):
         return original_import(name, globals, locals, fromlist, level)
 
     monkeypatch.delenv("CASMSOCIAL_MODELS", raising=False)
-    monkeypatch.setattr(dotenv, "load_dotenv", lambda: None)
+    monkeypatch.setattr(run_dotenv, "load_run_dotenv", lambda: False)
     monkeypatch.setattr(builtins, "__import__", tracking_import)
 
     factory_mod.load_models_from_dotenv()
@@ -35,7 +34,7 @@ def test_load_models_from_dotenv_imports_trimmed_modules(monkeypatch):
         return original_import(name, globals, locals, fromlist, level)
 
     monkeypatch.setenv("CASMSOCIAL_MODELS", " plugin.alpha,plugin.beta , , plugin.gamma ")
-    monkeypatch.setattr(dotenv, "load_dotenv", lambda: None)
+    monkeypatch.setattr(run_dotenv, "load_run_dotenv", lambda: False)
     monkeypatch.setattr(builtins, "__import__", tracking_import)
 
     factory_mod.load_models_from_dotenv()
