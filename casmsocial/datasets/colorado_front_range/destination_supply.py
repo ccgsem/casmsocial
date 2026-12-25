@@ -53,15 +53,23 @@ MAPPING = {
             "garden",
         },
         "tourism": {"museum", "gallery", "zoo", "attraction"},
+        "amenity": {"theatre", "cinema"},
     },
     "social": {"amenity": {"community_centre", "library", "place_of_worship", "social_centre", "arts_centre"}},
     "errand": {"amenity": {"bank", "post_office", "townhall", "courthouse", "police", "public_building"}},
 }
 BASE_CAPACITY = {"shopping": 75, "meal": 50, "healthcare": 40, "recreation": 125, "social": 75, "errand": 30}
+TAG_KEYS = ("amenity", "shop", "leisure", "tourism", "healthcare")
+CLOSED_ACCESS = ("private", "no", "residents")
+# Smaller outlines of these are mostly flower beds and backyard pools.
+MINIMUM_OUTLINE_M2 = {"garden": 200.0, "swimming_pool": 200.0}
 DISCRETIONARY_KINDS = (*MAPPING, "other")
 # Work ties often join people who live at opposite ends of a metro area. Beyond this distance a
 # visit rarely fits the diary, so the visitor calls on a nearby household instead.
 MAXIMUM_TIED_VISIT_KM = 15.0
+# People choose among the venues of their grid cell. Where there are fewer than this, the search
+# widens one ring of cells at a time, so that a lone venue does not serve a whole district.
+MINIMUM_LOCAL_VENUES = 10
 OUTPUT_FILES = {
     "osm_pois": "osm_pois.parquet",
     "destination_supply": "destination_supply.parquet",
@@ -82,6 +90,17 @@ def _category(tags: dict[str, str]) -> str | None:
     return None
 
 
+def _source_id(layer: str, feature) -> str:
+    """Name an OSM element; the driver keeps closed ways apart from multipolygon relations."""
+    if layer == "points":
+        kind, osm_id = "node", feature["osm_id"]
+    elif isinstance(way_id := feature.get("osm_way_id"), str):
+        kind, osm_id = "way", way_id
+    else:
+        kind, osm_id = "relation", feature["osm_id"]
+    return f"osm:{kind}:{osm_id}"
+
+
 def _place_id(source_id: str, category: str) -> int:
     digest = hashlib.sha256(f"{source_id}\0{category}".encode()).digest()
     return -(int.from_bytes(digest[:8], "big") % 8_000_000_000_000_000_000) - 1
@@ -100,10 +119,11 @@ def _load_geospatial_modules():
 
 def _read_layer(path: Path, layer: str, bbox: tuple[float, float, float, float], config_path: Path):
     gpd, pyogrio = _load_geospatial_modules()
+    mapped = " OR ".join(f"{key} IS NOT NULL" for key in TAG_KEYS)
     pyogrio.set_gdal_config_options({"OSM_CONFIG_FILE": str(config_path)})
     try:
         try:
-            frame = pyogrio.read_dataframe(path, layer=layer, bbox=bbox, use_arrow=True)
+            frame = pyogrio.read_dataframe(path, layer=layer, bbox=bbox, where=mapped, use_arrow=True)
         except (pyogrio.errors.DataLayerError, pyogrio.errors.DataSourceError):
             return gpd.GeoDataFrame(geometry=[], crs="EPSG:4326")
     finally:
@@ -136,9 +156,12 @@ def extract_profile_osm_pois(
             if frame.empty:
                 continue
             if layer == "multipolygons":
-                geometry = frame.to_crs("EPSG:26913").geometry.centroid.to_crs("EPSG:4326")
+                projected = frame.to_crs("EPSG:26913").geometry
+                geometry = projected.centroid.to_crs("EPSG:4326")
+                areas = projected.area
             else:
                 geometry = frame.geometry
+                areas = None
             for position, (_, feature) in enumerate(frame.iterrows()):
                 examined += 1
                 point = geometry.iloc[position]
@@ -147,7 +170,7 @@ def extract_profile_osm_pois(
                     continue
                 other_tags = feature.get("other_tags")
                 tags = dict(TAG_PATTERN.findall(other_tags if isinstance(other_tags, str) else ""))
-                for key in ("amenity", "shop", "leisure", "tourism", "healthcare"):
+                for key in TAG_KEYS:
                     value = feature.get(key)
                     text = str(value).strip()
                     if text.lower() not in {"", "nan", "none", "<na>"}:
@@ -159,8 +182,13 @@ def extract_profile_osm_pois(
                 if category is None:
                     unmapped += 1
                     continue
-                osm_id = feature.get("osm_id", feature.get("id", position))
-                source_id = f"osm:{layer}:{osm_id}"
+                too_small = areas is not None and areas.iloc[position] < MINIMUM_OUTLINE_M2.get(
+                    tags.get("leisure", ""), 0.0
+                )
+                if tags.get("access") in CLOSED_ACCESS or too_small:
+                    excluded += 1
+                    continue
+                source_id = _source_id(layer, feature)
                 rows.append({
                     "source_id": source_id,
                     "poi_category": category,
@@ -332,6 +360,38 @@ def _build_destination_supply(
     }
 
 
+def _rank_local_venues(connection: duckdb.DuckDBPyConnection) -> None:
+    """Number the venues each home grid cell chooses from, for every activity kind."""
+    cell = "floor({0}latitude * 20)::BIGINT {1}_row, floor({0}longitude * 20)::BIGINT {1}_column"
+    connection.execute(
+        f"CREATE TEMP TABLE venues AS SELECT place_id, cbsa_code, activity_kind, {cell.format('', 'venue')} "
+        "FROM supply WHERE supply_source = 'openstreetmap_scenario_capacity'"
+    )
+    connection.execute(
+        "CREATE TEMP TABLE local_venues AS WITH home_cells AS ("
+        f"SELECT DISTINCT home_cbsa_code cbsa_code, {cell.format('home_', 'home')} FROM people), "
+        "venue_cells AS (SELECT cbsa_code, activity_kind, venue_row, venue_column, count(*) venue_count "
+        "FROM venues GROUP BY ALL), "
+        "pairs AS (SELECT *, greatest(abs(home_row - venue_row), abs(home_column - venue_column)) ring "
+        "FROM home_cells JOIN venue_cells USING (cbsa_code)), "
+        # Rows of equal ring are peers, so each total covers the whole ring.
+        "totals AS (SELECT *, sum(venue_count) OVER (PARTITION BY cbsa_code, activity_kind, home_row, home_column "
+        "ORDER BY ring) venues_within FROM pairs), "
+        "searched AS (SELECT *, coalesce(min(ring) FILTER (WHERE venues_within >= "
+        f"{MINIMUM_LOCAL_VENUES}) OVER home, max(ring) OVER home) search_ring FROM totals "
+        "WINDOW home AS (PARTITION BY cbsa_code, activity_kind, home_row, home_column)) "
+        "SELECT cbsa_code, activity_kind, home_row, home_column, venue.place_id, "
+        "row_number() OVER (home ORDER BY venue.place_id) venue_rank, count(*) OVER home venue_count "
+        "FROM searched JOIN venues venue USING (cbsa_code, activity_kind, venue_row, venue_column) "
+        "WHERE ring <= search_ring "
+        "WINDOW home AS (PARTITION BY cbsa_code, activity_kind, home_row, home_column)"
+    )
+    connection.execute(
+        "CREATE TEMP TABLE local_venue_counts AS SELECT DISTINCT cbsa_code, activity_kind, home_row, home_column, "
+        "venue_count FROM local_venues"
+    )
+
+
 def _assign_visit_homes(connection: duckdb.DuckDBPyConnection, profile_dir: Path) -> None:
     """Choose another household for every stay at someone else's home.
 
@@ -408,25 +468,7 @@ def _assign_destinations(
         supply = _sql_path(supply_path)
         connection.execute(f"CREATE TEMP VIEW people AS SELECT * FROM read_parquet('{people}')")
         connection.execute(f"CREATE TEMP VIEW supply AS SELECT * FROM read_parquet('{supply}')")
-        connection.execute(
-            "CREATE TEMP VIEW destination_ranked AS SELECT *, row_number() OVER "
-            "(PARTITION BY cbsa_code, activity_kind, grid_cell ORDER BY place_id) destination_rank FROM ("
-            "SELECT *, floor(latitude * 20)::BIGINT || ':' || floor(longitude * 20)::BIGINT grid_cell FROM supply "
-            "WHERE supply_source = 'openstreetmap_scenario_capacity')"
-        )
-        connection.execute(
-            "CREATE TEMP VIEW destination_counts AS SELECT cbsa_code, activity_kind, grid_cell, count(*) destination_count "
-            "FROM destination_ranked GROUP BY ALL"
-        )
-        connection.execute(
-            "CREATE TEMP VIEW fallback_ranked AS SELECT *, row_number() OVER "
-            "(PARTITION BY cbsa_code, activity_kind ORDER BY place_id) destination_rank FROM supply "
-            "WHERE supply_source = 'openstreetmap_scenario_capacity'"
-        )
-        connection.execute(
-            "CREATE TEMP VIEW fallback_counts AS SELECT cbsa_code, activity_kind, count(*) destination_count "
-            "FROM fallback_ranked GROUP BY ALL"
-        )
+        _rank_local_venues(connection)
         connection.execute(
             f"CREATE TEMP VIEW stationary_source AS WITH source AS (SELECT *, "
             "lead(CASE WHEN activity_kind <> 'travel' THEN start_minute END IGNORE NULLS) OVER "
@@ -439,22 +481,20 @@ def _assign_destinations(
         discretionary = ", ".join(f"'{kind}'" for kind in DISCRETIONARY_KINDS)
         connection.execute(
             "CREATE TEMP VIEW selected AS WITH base AS (SELECT activity.*, person.home_cbsa_code, "
-            "floor(person.home_latitude * 20)::BIGINT || ':' || floor(person.home_longitude * 20)::BIGINT home_grid_cell, "
+            "floor(person.home_latitude * 20)::BIGINT home_row, floor(person.home_longitude * 20)::BIGINT home_column, "
             f"CASE WHEN activity.activity_kind IN ({discretionary}, 'visit', 'home', 'work', 'school', 'daycare') "
             "THEN activity.activity_kind ELSE 'home' END routed_kind "
             "FROM stationary_source activity JOIN people person ON activity.person_id = person.sp_id), choices AS ("
-            "SELECT base.*, coalesce(local.place_id, fallback.place_id) destination_place_id, visit_place_id, visit_source FROM base "
+            "SELECT base.*, local.place_id destination_place_id, visit_place_id, visit_source FROM base "
             "LEFT JOIN visit_homes USING (person_id, day_type, source_sequence) "
-            "LEFT JOIN destination_counts counts ON base.routed_kind = counts.activity_kind "
-            "AND base.home_cbsa_code = counts.cbsa_code AND base.home_grid_cell = counts.grid_cell "
-            "LEFT JOIN destination_ranked local ON base.routed_kind = local.activity_kind "
-            "AND base.home_cbsa_code = local.cbsa_code AND base.home_grid_cell = local.grid_cell "
-            "AND local.destination_rank = 1 + (hash(base.person_id, base.day_type, base.source_sequence) % counts.destination_count) "
-            "LEFT JOIN fallback_counts fallback_count ON base.routed_kind = fallback_count.activity_kind "
-            "AND base.home_cbsa_code = fallback_count.cbsa_code LEFT JOIN fallback_ranked fallback "
-            "ON base.routed_kind = fallback.activity_kind AND base.home_cbsa_code = fallback.cbsa_code "
-            "AND fallback.destination_rank = 1 + (hash(base.person_id, base.day_type, base.source_sequence, 'fallback') "
-            " % fallback_count.destination_count)) SELECT person_id, day_type, row_number() OVER "
+            "LEFT JOIN local_venue_counts counts ON base.routed_kind = counts.activity_kind "
+            "AND base.home_cbsa_code = counts.cbsa_code AND base.home_row = counts.home_row "
+            "AND base.home_column = counts.home_column "
+            "LEFT JOIN local_venues local ON base.routed_kind = local.activity_kind "
+            "AND base.home_cbsa_code = local.cbsa_code AND base.home_row = local.home_row "
+            "AND base.home_column = local.home_column AND local.venue_rank = 1 + "
+            "(hash(base.person_id, base.day_type, base.source_sequence) % counts.venue_count)) "
+            "SELECT person_id, day_type, row_number() OVER "
             "(PARTITION BY person_id, day_type ORDER BY source_sequence) - 1 AS activity_sequence, routed_kind activity_kind, "
             "activity_kind activity_purpose, start_minute, end_minute, CASE WHEN routed_kind IN ("
             f"{discretionary}) THEN destination_place_id WHEN routed_kind = 'visit' THEN visit_place_id "
@@ -514,7 +554,8 @@ def _assign_destinations(
     if any(checks.values()):
         raise ValueError(f"Destination assignment acceptance failed: {checks}")
     return {
-        "policy": "event_level_deterministic_home_grid_then_cbsa_fallback",
+        "policy": "event_level_deterministic_nearest_venue_cells",
+        "minimum_local_venues": MINIMUM_LOCAL_VENUES,
         "counts": counts,
         "visits": {
             "policy": "tied_household_then_home_grid_then_cbsa_fallback",
@@ -539,7 +580,7 @@ def _fingerprint(
     full_population_capacity_multiplier: float | None,
 ) -> dict[str, object]:
     return {
-        "destination_contract_version": 3,
+        "destination_contract_version": 4,
         "profile_manifest_sha256": sha256_file(profile_dir / "manifest.json"),
         "schedule_manifest_sha256": sha256_file(schedule_dir / "manifest.json"),
         "osm": {"path": str(osm_path), "sha256": sha256_file(osm_path)},

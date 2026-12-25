@@ -150,6 +150,14 @@ def test_build_runtime_routes_repairs_exports_catalogs_and_resumes(tmp_path: Pat
     assert manifest["routing"]["retained_location_infeasible_trip"] > 0
     assert manifest["destination_resolution"] == "event_place_id"
     assert resumed["resumed"] is True
+    assert manifest["counts"]["venue_occupancy"][0] == {
+        "day_type": "weekday",
+        "place_kind": "meal",
+        "places_used": 1,
+        "peak": 2,
+        "peak_p99": 2,
+        "over_nominal_size": 0,
+    }
     exported = pl.read_parquet(output / "casmsocial" / "activities.parquet")
     assert exported.columns == [
         "sp_persons_id",

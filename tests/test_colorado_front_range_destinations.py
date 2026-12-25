@@ -12,7 +12,12 @@ from casmsocial.datasets.colorado_front_range import (
     build_profile_destinations,
     load_profile,
 )
-from casmsocial.datasets.colorado_front_range.destination_supply import _assign_destinations, _category
+from casmsocial.datasets.colorado_front_range.destination_supply import (
+    MINIMUM_LOCAL_VENUES,
+    _assign_destinations,
+    _category,
+    extract_profile_osm_pois,
+)
 from casmsocial.datasets.colorado_front_range.sources import sha256_file
 
 
@@ -135,7 +140,7 @@ def _write_schedules(root: Path) -> Path:
     return root
 
 
-def _write_counties(path: Path) -> None:
+def _write_counties(path: Path, west: float = 0) -> None:
     geoids = [
         "08013",
         "08001",
@@ -157,11 +162,12 @@ def _write_counties(path: Path) -> None:
         "08069": box(4, 0, 5, 1),
         "08123": box(6, 0, 7, 1),
     }
-    gpd.GeoDataFrame(
+    counties = gpd.GeoDataFrame(
         {"GEOID": geoids, "STATEFP": ["08"] * len(geoids)},
         geometry=[inhabited.get(geoid, box(20 + index, 0, 21 + index, 1)) for index, geoid in enumerate(geoids)],
         crs="EPSG:4326",
-    ).to_file(path, driver="GPKG")
+    )
+    counties.set_geometry(counties.translate(west)).to_file(path, driver="GPKG")
 
 
 def _write_osm_candidates(path: Path) -> None:
@@ -238,7 +244,7 @@ def test_build_destinations_assigns_administrative_cbsas_and_event_places(tmp_pa
 
     assert manifest["status"] == "passed"
     assert manifest["assignment"]["acceptance"]["status"] == "passed"
-    assert manifest["assignment"]["policy"] == "event_level_deterministic_home_grid_then_cbsa_fallback"
+    assert manifest["assignment"]["policy"] == "event_level_deterministic_nearest_venue_cells"
     assert manifest["routing_status"] == "ready_for_step_10_routing"
     assert manifest["governance"]["distribution_policy"] == "local_build_only"
     assert manifest["governance"]["redistribution_authorized"] is False
@@ -353,3 +359,104 @@ def test_visits_without_a_reachable_tie_use_a_nearby_household(tmp_path: Path, t
     assert stays[1][2] == "nearby_household"
     assert stays == repeated
     assert report["visits"]["to_nearby_household"] == 1
+
+
+def _write_osm_outlines(path: Path) -> None:
+    """Write an OSM extract in which every place is a closed way and none is a point."""
+    nodes, ways = [], []
+
+    def outline(x: float, y: float, size: float, tags: dict[str, str]) -> None:
+        first = len(nodes) + 1
+        for dx, dy in ((0, 0), (size, 0), (size, size), (0, size)):
+            nodes.append(f'<node id="{len(nodes) + 1}" version="1" lon="{x + dx:.7f}" lat="{y + dy:.7f}"/>')
+        refs = "".join(f'<nd ref="{ref}"/>' for ref in (*range(first, first + 4), first))
+        text = "".join(f'<tag k="{key}" v="{value}"/>' for key, value in tags.items())
+        ways.append(f'<way id="{len(ways) + 1}" version="1">{refs}{text}</way>')
+
+    for x in (-105.8, -103.8, -101.8, -99.8):
+        for index, tags in enumerate((
+            {"shop": "supermarket"},
+            {"amenity": "restaurant"},
+            {"healthcare": "clinic"},
+            {"leisure": "park"},
+            {"amenity": "place_of_worship", "building": "church"},
+            {"amenity": "bank"},
+        )):
+            outline(x + index * 0.01, 0.5, 0.001, tags)
+    outline(-105.7, 0.6, 0.001, {"leisure": "swimming_pool"})
+    outline(-105.7, 0.7, 0.001, {"leisure": "swimming_pool", "access": "private"})
+    outline(-105.7, 0.8, 0.00005, {"leisure": "swimming_pool"})  # about 30 square metres
+    path.write_text(
+        '<?xml version="1.0"?><osm version="0.6" generator="test"><bounds minlat="0" minlon="-106" maxlat="1" maxlon="-99"/>'
+        + "".join(nodes + ways)
+        + "</osm>"
+    )
+
+
+def test_places_drawn_as_outlines_join_the_supply(tmp_path: Path):
+    _write_counties(tmp_path / "counties.gpkg", west=-106)
+    _write_osm_outlines(tmp_path / "extract.osm")
+
+    report = extract_profile_osm_pois(
+        tmp_path / "extract.osm",
+        tmp_path / "counties.gpkg",
+        _profile(),
+        tmp_path / "pois.parquet",
+        minimum_places_per_activity_kind=1,
+    )
+    pois = pl.read_parquet(tmp_path / "pois.parquet")
+
+    # Six places in each of four CBSAs and one public pool; the private and tiny pools are out.
+    assert pois.group_by("poi_category").len().sort("poi_category").rows() == [
+        ("errand", 4),
+        ("healthcare", 4),
+        ("meal", 4),
+        ("recreation", 5),
+        ("shopping", 4),
+        ("social", 4),
+    ]
+    assert pois["source_id"].sort().to_list() == sorted(f"osm:way:{way}" for way in range(1, 26))
+    assert report["excluded_features"] == 2
+
+
+def test_venue_search_widens_until_there_is_a_choice(tmp_path: Path):
+    people = 400
+    pl.DataFrame({
+        "sp_id": range(1, people + 1),
+        "sp_hh_id": [1] * people,
+        "home_cbsa_code": ["14540"] * people,
+        "home_latitude": [40.01] * people,
+        "home_longitude": [-105.01] * people,
+    }).write_parquet(tmp_path / "persons.parquet")
+    pl.DataFrame({"sp_id": [1], "sp_home_id": [101]}).write_parquet(tmp_path / "hh.parquet")
+    pl.DataFrame(schema={"person_id_a": pl.Int64, "person_id_b": pl.Int64}).write_parquet(
+        tmp_path / "social_networks.parquet"
+    )
+    # One venue in the home cell, enough others in the next cell, and one further away.
+    near = MINIMUM_LOCAL_VENUES - 1
+    latitudes = [40.01, *[40.06] * near, 40.11]
+    pl.DataFrame({
+        "place_id": [101, *range(-1, -near - 3, -1)],
+        "activity_kind": ["home"] + ["social"] * (near + 2),
+        "latitude": [40.01, *latitudes],
+        "longitude": [-105.01] * (near + 3),
+        "cbsa_code": ["14540"] * (near + 3),
+        "supply_source": ["synthetic_home"] + ["openstreetmap_scenario_capacity"] * (near + 2),
+    }).write_parquet(tmp_path / "supply.parquet")
+    pl.DataFrame({
+        "person_id": range(1, people + 1),
+        "day_type": ["weekday"] * people,
+        "activity_sequence": [0] * people,
+        "activity_kind": ["social"] * people,
+        "start_minute": [0] * people,
+        "end_minute": [1440] * people,
+        "place_id": [101] * people,
+        "location_source": ["home_anchor"] * people,
+        "schedule_source": ["test"] * people,
+    }).write_parquet(tmp_path / "daily_activities.parquet")
+
+    _assign_destinations(tmp_path, tmp_path, tmp_path / "supply.parquet", tmp_path / "assigned.parquet")
+    chosen = pl.read_parquet(tmp_path / "assigned.parquet")["place_id"].value_counts()
+
+    assert set(chosen["place_id"]) == set(range(-1, -MINIMUM_LOCAL_VENUES - 1, -1))
+    assert chosen["count"].max() < people / 4

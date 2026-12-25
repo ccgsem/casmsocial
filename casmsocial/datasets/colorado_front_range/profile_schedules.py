@@ -44,7 +44,7 @@ OUTPUT_FILES = {
     "daily_activities": "daily_activities.parquet",
 }
 PROFILE_TABLES = ("places", "hh", "persons", "social_networks")
-SCHEDULE_CONTRACT_VERSION = 4
+SCHEDULE_CONTRACT_VERSION = 5
 # Wide bounds that real populations meet and a mis-coded or mis-timed diary does not. They
 # apply only to groups large enough for the share to be stable. In the 2024 ATUS, 62% of
 # employed adults work away from home on a weekday and adults average about three trips.
