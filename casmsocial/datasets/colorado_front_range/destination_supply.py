@@ -58,7 +58,17 @@ MAPPING = {
     "social": {"amenity": {"community_centre", "library", "place_of_worship", "social_centre", "arts_centre"}},
     "errand": {"amenity": {"bank", "post_office", "townhall", "courthouse", "police", "public_building"}},
 }
-BASE_CAPACITY = {"shopping": 75, "meal": 50, "healthcare": 40, "recreation": 125, "social": 75, "errand": 30}
+# Nominal size of a venue whose building is unknown, and of every outdoor place.
+BASE_CAPACITY = {"shopping": 75, "meal": 50, "healthcare": 40, "recreation": 125, "social": 180, "errand": 30}
+# Building footprint per person. A typical venue comes out near its nominal size above. Social venues
+# are mostly places of worship, which seat people more densely than the other kinds.
+M2_PER_PERSON = {"shopping": 6.0, "meal": 6.0, "healthcare": 15.0, "recreation": 8.0, "social": 5.0, "errand": 18.0}
+CAPACITY_RANGE = (10, 2000)
+# These are used outdoors, so any building on them says little about their size.
+OUTDOOR = {
+    "leisure": {"park", "playground", "pitch", "garden", "swimming_pool", "stadium"},
+    "tourism": {"zoo", "attraction"},
+}
 TAG_KEYS = ("amenity", "shop", "leisure", "tourism", "healthcare")
 CLOSED_ACCESS = ("private", "no", "residents")
 # Smaller outlines of these are mostly flower beds and backyard pools.
@@ -117,9 +127,15 @@ def _load_geospatial_modules():
     return gpd, pyogrio
 
 
-def _read_layer(path: Path, layer: str, bbox: tuple[float, float, float, float], config_path: Path):
+def _read_layer(
+    path: Path,
+    layer: str,
+    bbox: tuple[float, float, float, float],
+    config_path: Path,
+    keys: tuple[str, ...] = TAG_KEYS,
+):
     gpd, pyogrio = _load_geospatial_modules()
-    mapped = " OR ".join(f"{key} IS NOT NULL" for key in TAG_KEYS)
+    mapped = " OR ".join(f"{key} IS NOT NULL" for key in keys)
     pyogrio.set_gdal_config_options({"OSM_CONFIG_FILE": str(config_path)})
     try:
         try:
@@ -131,6 +147,50 @@ def _read_layer(path: Path, layer: str, bbox: tuple[float, float, float, float],
     if frame.crs is None:
         raise ValueError(f"OSM {layer} layer does not declare a CRS")
     return frame.to_crs("EPSG:4326")
+
+
+def _measure_buildings(venues, buildings):
+    """Return the floor area each venue occupies in square metres, and how it was measured.
+
+    ``venues`` has the projected ``geometry`` of each venue plus ``is_building`` and ``is_outdoor``;
+    ``buildings`` has projected outlines. Storeys are ignored because few buildings list them.
+    """
+    gpd, _ = _load_geospatial_modules()
+    outline = venues.geometry.area
+    area = outline.where(venues["is_building"])
+    source = venues["is_building"].map({True: "own_building", False: "unknown"}).astype(object)
+
+    spots = gpd.GeoDataFrame(geometry=venues.representative_point(), crs=venues.crs)
+    footprints = gpd.GeoDataFrame({"building_m2": buildings.geometry.area}, geometry=buildings.geometry)
+    inside = gpd.sjoin(spots, footprints, predicate="within").sort_values("building_m2")
+    inside = inside[~inside.index.duplicated()]
+    # Venues that share a building split it, except that one mapped as the building itself keeps all.
+    shared = inside["building_m2"] / inside.groupby("index_right")["building_m2"].transform("size")
+    tenants = inside.index[~venues.loc[inside.index, "is_building"]]
+    area.loc[tenants] = shared.loc[tenants]
+    units = tenants[outline.loc[tenants] > 0]
+    area.loc[units] = outline.loc[units].clip(upper=inside.loc[units, "building_m2"])
+    source.loc[tenants] = "inside_building"
+
+    grounds = venues.index[(source == "unknown") & (outline > 0)]
+    centres = gpd.GeoDataFrame(
+        {"building_m2": footprints["building_m2"]}, geometry=buildings.representative_point(), crs=venues.crs
+    )
+    on_grounds = gpd.sjoin(centres, venues.loc[grounds, ["geometry"]], predicate="within")
+    total = on_grounds.groupby("index_right")["building_m2"].sum()
+    area.loc[total.index] = total
+    source.loc[total.index] = "buildings_on_grounds"
+
+    area[venues["is_outdoor"]] = float("nan")
+    source[venues["is_outdoor"]] = "outdoor"
+    return area, source
+
+
+def _nominal_capacity(category: str, area: float | None) -> int:
+    if area is None:
+        return BASE_CAPACITY[category]
+    smallest, largest = CAPACITY_RANGE
+    return round(min(max(area / M2_PER_PERSON[category], smallest), largest))
 
 
 def extract_profile_osm_pois(
@@ -155,8 +215,8 @@ def extract_profile_osm_pois(
             frame = _read_layer(osm_path, layer, bbox, config_path)
             if frame.empty:
                 continue
+            projected = frame.to_crs("EPSG:26913").geometry
             if layer == "multipolygons":
-                projected = frame.to_crs("EPSG:26913").geometry
                 geometry = projected.centroid.to_crs("EPSG:4326")
                 areas = projected.area
             else:
@@ -194,9 +254,13 @@ def extract_profile_osm_pois(
                     "poi_category": category,
                     "longitude": float(point.x),
                     "latitude": float(point.y),
-                    "base_capacity": BASE_CAPACITY[category],
+                    "is_building": layer == "multipolygons"
+                    and str(feature.get("building") or "no") not in ("no", "nan"),
+                    "is_outdoor": any(tags.get(key) in values for key, values in OUTDOOR.items()),
+                    "shape": projected.iloc[position],
                     "geometry": point,
                 })
+        buildings = _read_layer(osm_path, "multipolygons", bbox, config_path, keys=("building",))
     if not rows:
         raise ValueError("No supported OSM destinations were found inside the profile read extent")
     poi_frame = gpd.GeoDataFrame(rows, geometry="geometry", crs="EPSG:4326")
@@ -206,6 +270,12 @@ def extract_profile_osm_pois(
     ])
     if assigned.empty:
         raise ValueError("No supported OSM destinations fall inside the selected profile counties")
+    assigned = assigned.reset_index(drop=True)
+    venues = gpd.GeoDataFrame(
+        assigned[["is_building", "is_outdoor"]], geometry=list(assigned["shape"]), crs="EPSG:26913"
+    )
+    area, size_source = _measure_buildings(venues, buildings[["geometry"]].to_crs("EPSG:26913"))
+    areas_m2 = [None if value != value else round(float(value), 1) for value in area]
     pois = (
         pl
         .DataFrame({
@@ -215,7 +285,11 @@ def extract_profile_osm_pois(
             "latitude": assigned["latitude"].astype(float).tolist(),
             "home_county_geoid": assigned["GEOID"].astype(str).tolist(),
             "cbsa_code": assigned["home_cbsa_code"].astype(str).tolist(),
-            "base_capacity": assigned["base_capacity"].astype(int).tolist(),
+            "building_m2": pl.Series(areas_m2, dtype=pl.Float64),
+            "size_source": size_source.tolist(),
+            "base_capacity": [
+                _nominal_capacity(category, value) for category, value in zip(assigned["poi_category"], areas_m2)
+            ],
         })
         .unique(subset=["source_id", "poi_category"])
         .sort("cbsa_code", "poi_category", "source_id")
@@ -239,6 +313,11 @@ def extract_profile_osm_pois(
         "excluded_features": excluded,
         "minimum_places_per_activity_kind": minimum_places_per_activity_kind,
         "coverage": coverage,
+        "sizes": pois
+        .group_by("poi_category", "size_source")
+        .agg(pl.len().alias("places"), pl.col("base_capacity").median().alias("median_capacity"))
+        .sort("poi_category", "size_source")
+        .to_dicts(),
     }
 
 
@@ -356,7 +435,7 @@ def _build_destination_supply(
         "capacity_multiplier": multiplier,
         "full_population_capacity_multiplier": full_multiplier,
         "counts": counts,
-        "governance": "Capacities are scenario controls, not observed building capacity or occupancy.",
+        "governance": "Capacities are scenario controls scaled by building footprint, not observed occupancy limits.",
     }
 
 
@@ -364,7 +443,7 @@ def _rank_local_venues(connection: duckdb.DuckDBPyConnection) -> None:
     """Number the venues each home grid cell chooses from, for every activity kind."""
     cell = "floor({0}latitude * 20)::BIGINT {1}_row, floor({0}longitude * 20)::BIGINT {1}_column"
     connection.execute(
-        f"CREATE TEMP TABLE venues AS SELECT place_id, cbsa_code, activity_kind, {cell.format('', 'venue')} "
+        f"CREATE TEMP TABLE venues AS SELECT place_id, cbsa_code, activity_kind, base_capacity, {cell.format('', 'venue')} "
         "FROM supply WHERE supply_source = 'openstreetmap_scenario_capacity'"
     )
     connection.execute(
@@ -380,15 +459,17 @@ def _rank_local_venues(connection: duckdb.DuckDBPyConnection) -> None:
         "searched AS (SELECT *, coalesce(min(ring) FILTER (WHERE venues_within >= "
         f"{MINIMUM_LOCAL_VENUES}) OVER home, max(ring) OVER home) search_ring FROM totals "
         "WINDOW home AS (PARTITION BY cbsa_code, activity_kind, home_row, home_column)) "
+        # Venues are lined up by size, each covering as many draws as it has room for people.
         "SELECT cbsa_code, activity_kind, home_row, home_column, venue.place_id, "
-        "row_number() OVER (home ORDER BY venue.place_id) venue_rank, count(*) OVER home venue_count "
+        "(sum(base_capacity) OVER (home ORDER BY venue.place_id) - base_capacity)::BIGINT first_draw, "
+        "(sum(base_capacity) OVER home)::BIGINT draws "
         "FROM searched JOIN venues venue USING (cbsa_code, activity_kind, venue_row, venue_column) "
         "WHERE ring <= search_ring "
         "WINDOW home AS (PARTITION BY cbsa_code, activity_kind, home_row, home_column)"
     )
     connection.execute(
-        "CREATE TEMP TABLE local_venue_counts AS SELECT DISTINCT cbsa_code, activity_kind, home_row, home_column, "
-        "venue_count FROM local_venues"
+        "CREATE TEMP TABLE local_draws AS SELECT DISTINCT cbsa_code, activity_kind, home_row, home_column, draws "
+        "FROM local_venues"
     )
 
 
@@ -484,16 +565,18 @@ def _assign_destinations(
             "floor(person.home_latitude * 20)::BIGINT home_row, floor(person.home_longitude * 20)::BIGINT home_column, "
             f"CASE WHEN activity.activity_kind IN ({discretionary}, 'visit', 'home', 'work', 'school', 'daycare') "
             "THEN activity.activity_kind ELSE 'home' END routed_kind "
-            "FROM stationary_source activity JOIN people person ON activity.person_id = person.sp_id), choices AS ("
-            "SELECT base.*, local.place_id destination_place_id, visit_place_id, visit_source FROM base "
+            "FROM stationary_source activity JOIN people person ON activity.person_id = person.sp_id), "
+            "drawn AS (SELECT base.*, "
+            "(hash(base.person_id, base.day_type, base.source_sequence) % draws)::BIGINT draw FROM base "
+            "LEFT JOIN local_draws ON base.routed_kind = local_draws.activity_kind "
+            "AND base.home_cbsa_code = local_draws.cbsa_code AND base.home_row = local_draws.home_row "
+            "AND base.home_column = local_draws.home_column), "
+            "choices AS (SELECT drawn.*, local.place_id destination_place_id, visit_place_id, visit_source FROM drawn "
             "LEFT JOIN visit_homes USING (person_id, day_type, source_sequence) "
-            "LEFT JOIN local_venue_counts counts ON base.routed_kind = counts.activity_kind "
-            "AND base.home_cbsa_code = counts.cbsa_code AND base.home_row = counts.home_row "
-            "AND base.home_column = counts.home_column "
-            "LEFT JOIN local_venues local ON base.routed_kind = local.activity_kind "
-            "AND base.home_cbsa_code = local.cbsa_code AND base.home_row = local.home_row "
-            "AND base.home_column = local.home_column AND local.venue_rank = 1 + "
-            "(hash(base.person_id, base.day_type, base.source_sequence) % counts.venue_count)) "
+            # The venue whose range holds the draw is the last one that starts at or before it.
+            "ASOF LEFT JOIN local_venues local ON drawn.routed_kind = local.activity_kind "
+            "AND drawn.home_cbsa_code = local.cbsa_code AND drawn.home_row = local.home_row "
+            "AND drawn.home_column = local.home_column AND drawn.draw >= local.first_draw) "
             "SELECT person_id, day_type, row_number() OVER "
             "(PARTITION BY person_id, day_type ORDER BY source_sequence) - 1 AS activity_sequence, routed_kind activity_kind, "
             "activity_kind activity_purpose, start_minute, end_minute, CASE WHEN routed_kind IN ("
@@ -554,7 +637,7 @@ def _assign_destinations(
     if any(checks.values()):
         raise ValueError(f"Destination assignment acceptance failed: {checks}")
     return {
-        "policy": "event_level_deterministic_nearest_venue_cells",
+        "policy": "event_level_deterministic_nearest_venue_cells_by_size",
         "minimum_local_venues": MINIMUM_LOCAL_VENUES,
         "counts": counts,
         "visits": {
@@ -580,7 +663,7 @@ def _fingerprint(
     full_population_capacity_multiplier: float | None,
 ) -> dict[str, object]:
     return {
-        "destination_contract_version": 4,
+        "destination_contract_version": 5,
         "profile_manifest_sha256": sha256_file(profile_dir / "manifest.json"),
         "schedule_manifest_sha256": sha256_file(schedule_dir / "manifest.json"),
         "osm": {"path": str(osm_path), "sha256": sha256_file(osm_path)},
