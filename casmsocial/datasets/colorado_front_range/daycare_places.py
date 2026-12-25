@@ -14,20 +14,20 @@ from scipy.spatial import cKDTree
 EARTH_RADIUS_KM = 6371.0
 # The source sends some rural children further than this, and they may stay; it limits moves only.
 MAXIMUM_MOVE_KM = 15.0
-# The OSF daycare ties form a Newman-Watts small world: a ring on which each child knows the two
+# The OSF daycare and school ties form a Newman-Watts small world: a ring on which each child knows the two
 # children on either side, and for each of those ties a 0.3 chance of one more elsewhere.
 RING_REACH = 2
 SHORTCUT_PROBABILITY = 0.3
 SHORTCUT_SEED = 20260729
 
 
-def _positions(longitude: np.ndarray, latitude: np.ndarray) -> np.ndarray:
+def positions(longitude: np.ndarray, latitude: np.ndarray) -> np.ndarray:
     """Return points on the globe in kilometres, so that straight lines approximate distances."""
     lon, lat = np.radians(longitude), np.radians(latitude)
     return EARTH_RADIUS_KM * np.column_stack((np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)))
 
 
-def _admit(wanted: np.ndarray, openings: np.ndarray) -> np.ndarray:
+def admit(wanted: np.ndarray, openings: np.ndarray) -> np.ndarray:
     """Return who gets in when children, in order of priority, each want one site (-1 for none)."""
     order = np.argsort(wanted, kind="stable")
     ordered = wanted[order]
@@ -40,7 +40,7 @@ def _admit(wanted: np.ndarray, openings: np.ndarray) -> np.ndarray:
 def assign_daycare_places(
     children: pl.DataFrame, sites: pl.DataFrame, *, maximum_move_km: float = MAXIMUM_MOVE_KM
 ) -> tuple[pl.DataFrame, dict[str, object]]:
-    """Return ``sp_id`` and ``daycare_id`` (null without a place) for every child, and a report.
+    """Return ``sp_id`` and ``place_id`` (null without a place) for every child, and a report.
 
     ``children`` has sp_id, sp_hh_id, sp_work_id, home_longitude, and home_latitude. ``sites`` has
     sp_id, longitude, latitude, and enrollment.
@@ -52,8 +52,8 @@ def assign_daycare_places(
     sites = sites.sort("sp_id")
     openings = sites["enrollment"].to_numpy().astype(np.int64).copy()
     site_ids = sites["sp_id"].to_numpy()
-    site_positions = _positions(sites["longitude"].to_numpy(), sites["latitude"].to_numpy())
-    homes = _positions(
+    site_positions = positions(sites["longitude"].to_numpy(), sites["latitude"].to_numpy())
+    homes = positions(
         children["home_longitude"].cast(pl.Float64).fill_null(np.nan).to_numpy(),
         children["home_latitude"].cast(pl.Float64).fill_null(np.nan).to_numpy(),
     )
@@ -66,7 +66,7 @@ def assign_daycare_places(
         .to_numpy()
     )
 
-    assigned = np.where(_admit(source, openings), source, -1)
+    assigned = np.where(admit(source, openings), source, -1)
     openings -= np.bincount(assigned[assigned >= 0], minlength=len(openings))
     stayed = int((assigned >= 0).sum())
     searching = np.flatnonzero((assigned < 0) & np.isfinite(homes).all(axis=1))
@@ -79,14 +79,14 @@ def assign_daycare_places(
         reachable = np.isfinite(distance)
         searching = searching[reachable]
         wanted = available[nearest[reachable]]
-        admitted = _admit(wanted, openings)
+        admitted = admit(wanted, openings)
         assigned[searching[admitted]] = wanted[admitted]
         openings -= np.bincount(wanted[admitted], minlength=len(openings))
         searching = searching[~admitted]
 
     placed = assigned >= 0
     result = children.select(
-        "sp_id", pl.Series("daycare_id", np.where(placed, site_ids[assigned], 0)).replace(0, None).cast(pl.Int64)
+        "sp_id", pl.Series("place_id", np.where(placed, site_ids[assigned], 0)).replace(0, None).cast(pl.Int64)
     )
     return result, {
         "policy": "source_site_then_closest_open_site",
@@ -100,11 +100,11 @@ def assign_daycare_places(
     }
 
 
-def daycare_ties(assignments: pl.DataFrame, source_state: str) -> pl.DataFrame:
-    """Build ties among the children of each daycare in the form the OSF networks use."""
-    roster = assignments.filter(pl.col("daycare_id").is_not_null()).sort("daycare_id", "sp_id")
+def site_ties(assignments: pl.DataFrame, network_kind: str, source_state: str) -> pl.DataFrame:
+    """Build ties among the children at each daycare or school in the form the OSF networks use."""
+    roster = assignments.filter(pl.col("place_id").is_not_null()).sort("place_id", "sp_id")
     people = roster["sp_id"].to_numpy()
-    _, first, size = np.unique(roster["daycare_id"].to_numpy(), return_index=True, return_counts=True)
+    _, first, size = np.unique(roster["place_id"].to_numpy(), return_index=True, return_counts=True)
     start, count = np.repeat(first, size), np.repeat(size, size)
     seat = np.arange(len(people)) - start
     rng = np.random.default_rng(SHORTCUT_SEED)
@@ -125,5 +125,5 @@ def daycare_ties(assignments: pl.DataFrame, source_state: str) -> pl.DataFrame:
         .filter(pl.col("person_id_a") != pl.col("person_id_b"))
         .unique()
         .sort("person_id_a", "person_id_b")
-        .with_columns(pl.lit("daycare").alias("network_kind"), pl.lit(source_state.upper()).alias("source_state"))
+        .with_columns(pl.lit(network_kind).alias("network_kind"), pl.lit(source_state.upper()).alias("source_state"))
     )
