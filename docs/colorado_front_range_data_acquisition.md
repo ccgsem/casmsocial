@@ -84,9 +84,15 @@ The command requires both OSF archives to verify first, then writes
 `places.parquet`, `hh.parquet`, `persons.parquet`, `social_networks.parquet`,
 and `manifest.json` beneath
 `data/local/osf-synthetic-population/source_state=CO/`. Social ties are
-timeless potential household, school, and daycare relationships. Work-network
-memberships are excluded because their source endpoint is not a person, and
-ties with unresolved person endpoints are rejected.
+timeless potential household, school, daycare, and work relationships. The
+source work network writes its first endpoint with the leading zero of the state
+code and every other column without it, so person identifiers are compared
+without leading zeros. Each tie is kept once. The manifest counts the mirrored
+source rows (`duplicate_source_rows`) separately from ties that name a person
+outside the archive (`excluded_unresolved_endpoint_rows`).
+
+Tables built before work ties were included have no `tables_contract_version`
+and are not reused. Rebuild them with `build-all --overwrite`.
 
 ## Materialize the OSF DuckLake
 
@@ -150,12 +156,28 @@ casmsocial-data colorado build-schedules north-corridor-full --data-dir data
 ```
 
 The command stages the 2024 ATUS public-use extracts, normalizes each donor to
-a contiguous 04:00-to-04:00 diary, assigns weighted weekday and weekend donors
-to adults, and creates rule-based weekday school/daycare schedules for children.
+a contiguous day, assigns weighted weekday and weekend donors to adults of the
+same age band, sex, and employment (people with a workplace count as employed),
+and creates rule-based weekday school/daycare schedules for children.
 Every person receives both day types and exactly one distinct weekday home.
 ATUS travel intervals touching the 04:00 day boundary fall back to home because
 the public diary does not identify a stationary endpoint outside the modeled
 day; internal travel intervals remain explicit routing placeholders.
+
+Each episode is placed by its ATUS location code (`TEWHERE`) first and by its
+activity code second, so eating or working at home stays at home and lunch at the
+workplace stays at work. ATUS does not collect a location for sleep and grooming;
+those episodes stay where the respondent was until the next trip. Donors who spent
+the whole day away from home are left out.
+
+ATUS diaries run from 04:00 to 04:00 and the model clock starts at midnight. The
+last four diary hours are therefore used as the first four hours of the same day,
+and all schedule minutes count from midnight.
+
+For groups of at least 200 people the build also rejects implausible weekdays:
+too few or too many workers going to work, too few or too many place changes per
+adult, adults away from home at 03:00, or workers absent at 10:00. The measured
+values and bounds are in the manifest under `acceptance.plausibility`.
 
 The accepted manifest hashes the profile population and ATUS inputs and records
 donor fallback levels, coverage, continuity, interval, and place-reference

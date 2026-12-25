@@ -107,6 +107,7 @@ def test_state_table_resume_requires_matching_source_hashes(tmp_path: Path, monk
     manifest_path = state_dir / "manifest.json"
     manifest = {
         "schema_version": 1,
+        "tables_contract_version": workflow.TABLES_CONTRACT_VERSION,
         "state": "CO",
         "inputs": {
             "population_archive": {"sha256": workflow.sha256_file(population)},
@@ -122,9 +123,13 @@ def test_state_table_resume_requires_matching_source_hashes(tmp_path: Path, monk
     )
 
     cached = workflow._cached_state_tables(tmp_path / "tables", population, education)
+    manifest_path.write_text(json.dumps({**manifest, "tables_contract_version": 1}), encoding="utf-8")
+    old_contract = workflow._cached_state_tables(tmp_path / "tables", population, education)
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     population.write_bytes(b"population-v2")
     stale = workflow._cached_state_tables(tmp_path / "tables", population, education)
 
     assert cached is not None
     assert cached["resumed"] is True
+    assert old_contract is None
     assert stale is None
