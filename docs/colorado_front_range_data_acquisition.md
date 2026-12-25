@@ -176,7 +176,9 @@ day; internal travel intervals remain explicit routing placeholders.
 
 Each episode is placed by its ATUS location code (`TEWHERE`) first and by its
 activity code second, so eating or working at home stays at home and lunch at the
-workplace stays at work. ATUS does not collect a location for sleep and grooming;
+workplace stays at work. A stay at someone else's home (`TEWHERE` 3) is a `visit`,
+whatever the respondent did there. Worship, libraries, and other public social
+stays are `social`. ATUS does not collect a location for sleep and grooming;
 those episodes stay where the respondent was until the next trip. Donors who spent
 the whole day away from home are left out.
 
@@ -219,6 +221,16 @@ supply. Discretionary destinations are selected independently for every event,
 first from the person's home grid cell and then from the home CBSA. This
 event-level contract deliberately permits one person to visit multiple places
 for the same activity kind; person-level destination anchors are not created.
+A `visit` goes to another household, not to a public venue. The host is a person
+the visitor has a social tie with outside their own household, among those living
+within 15 km. Hosts who are at home at the midpoint of the visit are preferred, and
+the choice among them is deterministic for each event. A visitor without such a
+tie goes to a household in their home grid cell, then in their CBSA, and never to
+their own. The manifest counts both cases under `assignment.visits`. Hosts do not
+change their own plans, so a visitor may find nobody at home. The 15 km limit and
+the use of work and school ties as friendships are modelling assumptions. Sample
+profiles keep few ties, so nearly all of their visits use the nearby household.
+
 Travel placeholders are removed and stationary timing remains contiguous so
 Step 10 can insert computed travel legs.
 
@@ -259,6 +271,11 @@ partitions from the `.building` directory after interruption.
 The command rejects continuity, interval, place-type, or peak-capacity results
 outside the profile limits. It then exports event-place-aware CASMSocial tables,
 materializes them in a relocatable local DuckLake, and writes `casmsocial.yaml`.
+Home stays and visits are left out of the capacity check, because the capacity of
+a home is its number of residents. Visits are exported with the `social`
+activity identifier; `sp_act_id` points to a place of type `home`. Each person's
+`sp_hh_id` comes from the profile population, so a visit never changes a
+person's household.
 Peak capacity is evaluated independently for weekday and weekend because these
 are alternative daily plans, not simultaneous populations.
 Run it from the runtime directory with:

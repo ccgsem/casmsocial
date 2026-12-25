@@ -64,7 +64,7 @@ HEALTHCARE_TIER_2_CODES = (4, 7)  # 0804 medical and care services, 0807 veterin
 KIND_BY_LOCATION = {
     1: "home",
     2: "work",
-    3: "social",  # someone else's home
+    3: "visit",  # someone else's home
     4: "meal",  # restaurant or bar
     5: "social",  # place of worship
     6: "shopping",

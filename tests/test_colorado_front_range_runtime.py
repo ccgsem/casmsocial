@@ -165,3 +165,54 @@ def test_build_runtime_routes_repairs_exports_catalogs_and_resumes(tmp_path: Pat
         assert connection.execute("SELECT count(*) FROM colorado_front_range.social_networks").fetchone()[0] == 1
     finally:
         connection.close()
+
+
+def test_runtime_keeps_the_household_of_people_who_visit_another_home(tmp_path: Path):
+    profile_dir, destination_dir = _inputs(tmp_path)
+    supply_path = destination_dir / "destination_supply.parquet"
+    supply = pl.read_parquet(supply_path).with_columns(
+        pl.when(pl.col("place_id") == 102).then(0.01).otherwise(pl.col("latitude", "longitude")).name.keep(),
+        # Any stay counted against a home would exceed this.
+        pl.when(pl.col("activity_kind") == "home").then(0).otherwise(pl.col("capacity")).alias("capacity"),
+    )
+    supply.write_parquet(supply_path)
+    # Person 1 wakes up as a guest of person 2 and goes home. Person 2 is a guest all day.
+    rows = [
+        (person, day, *stay, "test", "test")
+        for day in ("weekday", "weekend")
+        for person, stay in (
+            (1, (0, "visit", "visit", 0, 600, 102)),
+            (1, (1, "home", "home", 600, 1440, 101)),
+            (2, (0, "visit", "visit", 0, 1440, 101)),
+        )
+    ]
+    activity_path = destination_dir / "daily_activities_with_destinations.parquet"
+    columns = pl.read_parquet_schema(activity_path)
+    pl.DataFrame(rows, schema=columns, orient="row").write_parquet(activity_path)
+    manifest_path = destination_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["outputs"] = {
+        "destination_supply": {"sha256": sha256_file(supply_path)},
+        "daily_activities": {"sha256": sha256_file(activity_path)},
+    }
+    manifest_path.write_text(json.dumps(manifest))
+
+    result = build_profile_runtime(profile_dir, destination_dir, _profile(), tmp_path / "runtime")
+
+    assert result["acceptance"]["checks"]["capacity_exceedances"] == 0
+    assert result["acceptance"]["checks"]["mismatched_stationary_place_kinds"] == 0
+    tables = tmp_path / "runtime" / "casmsocial"
+    assert pl.read_parquet(tables / "persons.parquet").select("sp_id", "sp_hh_id", "sp_social_id").rows() == [
+        (1, 101, None),
+        (2, 102, None),
+    ]
+    assert pl.read_parquet(tables / "hh.parquet").rows() == [(101, 101, 1), (102, 102, 1)]
+    assert pl.read_parquet(tables / "activities.parquet").select(
+        "sp_persons_id", "activity_id", "sp_act_id"
+    ).rows() == [
+        (1, 7, 102),
+        (1, 0, 101),
+        (2, 7, 101),
+    ]
+    assert pl.read_parquet(tables / "places.parquet")["place_type"].to_list() == ["home", "home"]
+    assert json.loads((tables / "activity_id_map.json").read_text())["7"] == "social"
