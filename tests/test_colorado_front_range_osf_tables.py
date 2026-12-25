@@ -98,7 +98,7 @@ def test_build_state_tables_emits_four_manifested_endpoint_complete_tables(tmp_p
         elif path.name == "school.gpkg":
             yield pl.DataFrame({"eduID": ["cos1"], "longitude": [-104.7], "latitude": [39.6]})
         else:
-            yield pl.DataFrame({"eduID": ["cod1"], "longitude": [-104.6], "latitude": [39.5]})
+            yield pl.DataFrame({"eduID": ["cod1"], "longitude": [-104.6], "latitude": [39.5], "ENROLLMENT": [10]})
 
     monkeypatch.setattr(osf_tables, "_iter_geopackage", batches)
     manifest = build_state_tables(
@@ -150,9 +150,9 @@ def test_build_state_tables_reads_real_geopackages_when_builder_extra_is_install
     geopandas.GeoDataFrame({"eduID": ["cos1"]}, geometry=[geometry.Point(-104.7, 39.6)], crs="EPSG:4326").to_file(
         school_path
     )
-    geopandas.GeoDataFrame({"eduID": ["cod1"]}, geometry=[geometry.Point(-104.6, 39.5)], crs="EPSG:4326").to_file(
-        daycare_path
-    )
+    geopandas.GeoDataFrame(
+        {"eduID": ["cod1"], "ENROLLMENT": [10]}, geometry=[geometry.Point(-104.6, 39.5)], crs="EPSG:4326"
+    ).to_file(daycare_path)
 
     population_archive = tmp_path / "co.zip"
     with ZipFile(population_archive, "w") as output:

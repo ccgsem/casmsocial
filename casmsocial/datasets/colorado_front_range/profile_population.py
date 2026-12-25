@@ -20,7 +20,10 @@ from casmsocial.datasets.colorado_front_range.profiles import ColoradoDatasetPro
 from casmsocial.datasets.colorado_front_range.sources import sha256_file
 
 TABLE_NAMES = ("places", "hh", "persons", "social_networks")
-POPULATION_CONTRACT_VERSION = 2
+POPULATION_CONTRACT_VERSION = 3
+# Samples draw evenly from every stratum. Children under five are one stratum whether or not they
+# have a daycare place; as two they would be drawn twice as often.
+ACTIVITY_STRATUM = "CASE WHEN age < 5 THEN 'daycare' ELSE coalesce(activity_assignment_kind, 'none') END"
 
 
 def _sql_path(path: Path) -> str:
@@ -211,9 +214,9 @@ def _create_selected_people(
     connection.execute(
         "CREATE TEMP TABLE selected_people AS SELECT sp_id FROM reserved_people UNION ALL SELECT sp_id FROM ("
         "SELECT candidate.sp_id, row_number() OVER (PARTITION BY home_cbsa_code, age_group, "
-        "coalesce(activity_assignment_kind, 'none') ORDER BY hash(candidate.sp_id, "
+        f"{ACTIVITY_STRATUM} ORDER BY hash(candidate.sp_id, "
         f"{seed})) stratum_rank FROM candidate_people candidate ANTI JOIN reserved_people USING (sp_id) "
-        f"ORDER BY stratum_rank, hash(home_cbsa_code, age_group, coalesce(activity_assignment_kind, 'none'), {seed}), "
+        f"ORDER BY stratum_rank, hash(home_cbsa_code, age_group, {ACTIVITY_STRATUM}, {seed}), "
         f"hash(candidate.sp_id, {seed}) LIMIT {remaining})"
     )
     connection.execute(

@@ -91,8 +91,22 @@ without leading zeros. Each tie is kept once. The manifest counts the mirrored
 source rows (`duplicate_source_rows`) separately from ties that name a person
 outside the archive (`excluded_unresolved_endpoint_rows`).
 
-Tables built before work ties were included have no `tables_contract_version`
-and are not reused. Rebuild them with `build-all --overwrite`.
+The source sends every child under five to the closest daycare, whatever its size,
+which puts about three children in every listed place statewide. The import
+therefore limits each daycare to the enrollment listed in the education-site
+archive. Children over the limit move to the closest daycare with a place left,
+up to 15 km from home, and the rest have no daycare and stay home on weekdays.
+Siblings are placed together where possible. Which children get a place is
+otherwise arbitrary: it does not depend on age, income, or whether the parents
+work. Informal and home-based care may be missing from the listing, so the number
+of children in care is probably too low. Wherever the children of a daycare
+changed, its ties are rebuilt in the form the source uses: a ring on which each
+child knows four others, plus a 0.3 chance of an extra tie for each ring tie. The
+manifest reports the outcome under `daycare_places`. School assignments are not
+limited this way and can exceed listed enrollment.
+
+Tables built under an earlier `tables_contract_version` are not reused. Rebuild
+them with `build-all --overwrite`.
 
 ## Materialize the OSF DuckLake
 
@@ -129,7 +143,8 @@ casmsocial-data colorado build-population north-corridor-full --data-dir data
 The builder spatially assigns statewide home coordinates to the bundled 2023
 county/CBSA boundary. Sample profiles reserve their configured minimum in each
 CBSA, then fill remaining slots deterministically across CBSA, age-group, and
-activity-assignment strata. Full profiles retain every resident whose home is
+activity-assignment strata. Children under five form one stratum, with or without a
+daycare place. Full profiles retain every resident whose home is
 inside the selected CBSAs.
 
 A profile can name a `home_municipality` to keep only the residents of one city.

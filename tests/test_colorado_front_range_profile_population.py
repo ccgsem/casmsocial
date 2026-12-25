@@ -9,6 +9,7 @@ from shapely.geometry import box
 
 from casmsocial.datasets.colorado_front_range import build_profile_population, load_profile
 from casmsocial.datasets.colorado_front_range.osf_ducklake import build_ducklake
+from casmsocial.datasets.colorado_front_range.profile_population import _create_selected_people
 from casmsocial.datasets.colorado_front_range.profiles import ColoradoDatasetProfile
 from casmsocial.datasets.colorado_front_range.sources import sha256_file
 
@@ -280,3 +281,25 @@ def test_profile_builder_rejects_unaccepted_catalog(tmp_path: Path):
             _small_profile(),
             tmp_path / "profile",
         )
+
+
+def test_daycare_places_do_not_change_who_is_sampled():
+    def sample(with_place: str) -> list[int]:
+        connection = duckdb.connect()
+        connection.execute(
+            "CREATE TABLE candidate_people AS SELECT i sp_id, ['14540', '19740', '22660', '24540'][i % 4 + 1] "
+            "home_cbsa_code, CASE WHEN i < 400 THEN 2.0 ELSE 40.0 END age, "
+            "CASE WHEN i < 400 THEN '0-4' ELSE '25-64' END age_group, "
+            f"CASE WHEN i >= 400 THEN 'work' WHEN {with_place} THEN 'daycare' END activity_assignment_kind "
+            "FROM range(800) people(i)"
+        )
+        connection.execute(
+            "CREATE TABLE social_networks (person_id_a BIGINT, person_id_b BIGINT, network_kind VARCHAR)"
+        )
+        _create_selected_people(connection, _small_profile(200))
+        return [row[0] for row in connection.execute("SELECT sp_id FROM selected_people ORDER BY 1").fetchall()]
+
+    everyone = sample("true")
+
+    assert sample("(i // 4) % 3 = 0") == everyone
+    assert sum(person < 400 for person in everyone) == pytest.approx(100, abs=8)
