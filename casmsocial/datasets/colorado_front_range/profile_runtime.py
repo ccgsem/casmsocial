@@ -103,7 +103,7 @@ def _fingerprint(
     profile: ColoradoDatasetProfile,
 ) -> dict[str, object]:
     return {
-        "runtime_contract_version": 2,
+        "runtime_contract_version": 3,
         "profile_manifest_sha256": sha256_file(profile_dir / "manifest.json"),
         "destination_manifest_sha256": sha256_file(destination_dir / "manifest.json"),
         "profile": profile.model_dump(mode="json"),
@@ -449,7 +449,7 @@ def _materialize_ducklake(input_dir: Path, destination: Path, partition_ranks: i
         connection.execute("CREATE SCHEMA IF NOT EXISTS partitions")
         connection.execute(
             f"CREATE OR REPLACE TABLE {PARTITION_TABLE} AS SELECT 1::INTEGER imputation, "
-            f"{partition_ranks}::INTEGER n_ranks, CAST(hash(sp_id) % {partition_ranks} AS INTEGER) rank, "
+            f"{partition_ranks}::INTEGER total_ranks, CAST(hash(sp_id) % {partition_ranks} AS INTEGER) rank, "
             f"sp_id::BIGINT place_id FROM {SCHEMA_NAME}.places"
         )
         counts["place_partitions"] = connection.execute(f"SELECT count(*) FROM {PARTITION_TABLE}").fetchone()[0]

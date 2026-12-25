@@ -43,7 +43,17 @@ OUTPUT_FILES = {
     "daily_activities": "daily_activities.parquet",
 }
 PROFILE_TABLES = ("places", "hh", "persons", "social_networks")
-SCHEDULE_CONTRACT_VERSION = 2
+SCHEDULE_CONTRACT_VERSION = 3
+# Wide bounds that real populations meet and a mis-coded or mis-timed diary does not. They
+# apply only to groups large enough for the share to be stable. In the 2024 ATUS, 62% of
+# employed adults work away from home on a weekday and adults average about three trips.
+PLAUSIBILITY_MINIMUM_PERSONS = 200
+PLAUSIBILITY_BOUNDS = {
+    "weekday_worker_attendance_share": (0.40, 0.85),
+    "weekday_adult_place_changes": (1.5, 4.5),
+    "weekday_adult_home_share_at_0300": (0.80, 1.0),
+    "weekday_worker_at_work_share_at_1000": (0.30, 0.80),
+}
 
 
 def _sql_path(path: Path) -> str:
@@ -125,7 +135,8 @@ def _write_adult_matching_people(profile_dir: Path, destination: Path) -> int:
             f"COPY (SELECT sp_id::BIGINT person_id, age::BIGINT age, "
             "CASE lower(gender) WHEN 'm' THEN 1 WHEN 'male' THEN 1 "
             "WHEN 'f' THEN 2 WHEN 'female' THEN 2 ELSE 0 END::BIGINT sex_code, "
-            f"0::BIGINT labor_force_status FROM read_parquet('{_sql_path(profile_dir / 'persons.parquet')}') "
+            "CASE WHEN activity_assignment_kind = 'work' THEN 1 ELSE 5 END::BIGINT labor_force_status "
+            f"FROM read_parquet('{_sql_path(profile_dir / 'persons.parquet')}') "
             f"WHERE age >= 15 ORDER BY sp_id) TO '{_sql_path(destination)}' (FORMAT PARQUET, COMPRESSION ZSTD)"
         )
         return connection.execute(f"SELECT count(*) FROM read_parquet('{_sql_path(destination)}')").fetchone()[0]
@@ -197,6 +208,58 @@ def _materialize_daily_activities(
         )
     finally:
         connection.close()
+
+
+def _schedule_plausibility(profile_dir: Path, schedule_path: Path) -> dict[str, object]:
+    """Compare weekday behaviour with bounds that hold for any realistic population."""
+    connection = duckdb.connect()
+    try:
+        connection.execute(
+            "CREATE TEMP VIEW weekday AS SELECT activity.*, "
+            "person.activity_assignment_kind = 'work' AND anchor.sp_id IS NOT NULL AS is_worker "
+            f"FROM read_parquet('{_sql_path(schedule_path)}') activity "
+            f"JOIN read_parquet('{_sql_path(profile_dir / 'persons.parquet')}') person ON activity.person_id = person.sp_id "
+            f"LEFT JOIN read_parquet('{_sql_path(profile_dir / 'places.parquet')}') anchor "
+            "ON person.sp_work_id = anchor.sp_id WHERE activity.day_type = 'weekday' AND person.age >= 15"
+        )
+        adults, workers = connection.execute(
+            "SELECT count(DISTINCT person_id), count(DISTINCT person_id) FILTER (WHERE is_worker) FROM weekday"
+        ).fetchone()
+        attending, at_work = connection.execute(
+            "SELECT count(DISTINCT person_id), count(DISTINCT person_id) FILTER (WHERE start_minute <= 600 "
+            "AND end_minute > 600) FROM weekday WHERE is_worker AND activity_kind = 'work'"
+        ).fetchone()
+        # Discretionary stays have no destination yet, so a change of kind or a trip between
+        # two stays away from home stands for a change of place.
+        changes = connection.execute(
+            "WITH stays AS (SELECT person_id, activity_kind, activity_sequence, lag(activity_kind) OVER person "
+            "previous_kind FROM weekday WHERE activity_kind <> 'travel' "
+            "WINDOW person AS (PARTITION BY person_id ORDER BY activity_sequence)) "
+            "SELECT count(*) FROM stays WHERE previous_kind IS NOT NULL "
+            "AND NOT (activity_kind = previous_kind AND activity_kind IN ('home', 'work', 'school'))"
+        ).fetchone()[0]
+        home_at_night = connection.execute(
+            "SELECT count(DISTINCT person_id) FROM weekday WHERE activity_kind = 'home' "
+            "AND start_minute <= 180 AND end_minute > 180"
+        ).fetchone()[0]
+    finally:
+        connection.close()
+    measured = {
+        "weekday_worker_attendance_share": (attending, workers),
+        "weekday_adult_place_changes": (changes, adults),
+        "weekday_adult_home_share_at_0300": (home_at_night, adults),
+        "weekday_worker_at_work_share_at_1000": (at_work, workers),
+    }
+    report: dict[str, object] = {}
+    for name, (numerator, persons) in measured.items():
+        low, high = PLAUSIBILITY_BOUNDS[name]
+        value = round(numerator / persons, 4) if persons else None
+        if persons < PLAUSIBILITY_MINIMUM_PERSONS:
+            status = "skipped_small_population"
+        else:
+            status = "passed" if low <= value <= high else "failed"
+        report[name] = {"value": value, "minimum": low, "maximum": high, "persons": persons, "status": status}
+    return report
 
 
 def _schedule_acceptance(
@@ -286,13 +349,16 @@ def _schedule_acceptance(
         connection.close()
     if counts["persons"] != expected_persons:
         raise ValueError(f"Schedule contains {counts['persons']} people, expected {expected_persons}")
+    plausibility = _schedule_plausibility(profile_dir, schedule_path)
+    implausible = {name: check for name, check in plausibility.items() if check["status"] == "failed"}
     acceptance = {
-        "status": "passed" if all(checks[name] == 0 for name in required_zero) else "failed",
+        "status": "failed" if implausible or any(checks[name] for name in required_zero) else "passed",
         "required_zero": required_zero,
         "checks": checks,
+        "plausibility": plausibility,
     }
     if acceptance["status"] != "passed":
-        raise ValueError(f"Profile schedule acceptance failed: {checks}")
+        raise ValueError(f"Profile schedule acceptance failed: {checks}; implausible: {implausible}")
     return acceptance, counts
 
 
@@ -391,6 +457,7 @@ def build_profile_schedules(
             "profile_version": profile.profile_version,
             "release_status": profile.release_status,
             "diary_day_start_local_time": profile.schedules.diary_day_start_local_time,
+            "schedule_day_start_local_time": "00:00",
             "inputs": fingerprint,
             "staging": staged,
             "normalization": normalized,
@@ -404,6 +471,7 @@ def build_profile_schedules(
                 "Travel intervals are placeholders until routing.",
                 "Discretionary adult activities remain at home until destination assignment.",
                 "Unresolved OSF work, school, and daycare anchors fall back to home.",
+                "The last four hours of each 04:00-based diary are used as the first four hours of the same day.",
             ],
         }
         _write_json_atomic(staging / "manifest.json", manifest)

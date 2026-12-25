@@ -51,10 +51,27 @@ def test_social_network_rows_are_timeless_canonical_person_pairs(tmp_path: Path)
         output.writestr("co/social_networks/co_work_network.csv", ",source,target\n0,p1,p2\n")
 
     networks = social_network_rows(archive, "CO")
-    assert networks.height == 1
-    assert networks["network_kind"].to_list() == ["household"]
+    assert networks.height == 2
+    assert sorted(networks["network_kind"]) == ["household", "work"]
     assert "hour" not in networks.columns
     assert networks.select((pl.col("person_id_a") < pl.col("person_id_b")).all()).item()
+
+
+def test_work_ties_match_people_when_only_the_source_column_keeps_the_leading_zero(tmp_path: Path):
+    archive = tmp_path / "co.zip"
+    with ZipFile(archive, "w") as output:
+        output.writestr("co/social_networks/co_household_network.csv", "8999999999i1\n")
+        output.writestr("co/social_networks/co_daycare_network.csv", "8999999999i1\n")
+        output.writestr("co/social_networks/co_school_network.csv", "8999999999i1\n")
+        output.writestr("co/social_networks/co_work_network.csv", ",source,target\n0,08999999999i1,8999999999i2\n")
+
+    tie = social_network_rows(archive, "CO").row(0, named=True)
+
+    assert tie["network_kind"] == "work"
+    assert {tie["person_id_a"], tie["person_id_b"]} == {
+        scoped_id("CO", "person", "8999999999i1"),
+        scoped_id("CO", "person", "8999999999i2"),
+    }
 
 
 def test_build_state_tables_emits_four_manifested_endpoint_complete_tables(tmp_path: Path, monkeypatch):
@@ -62,7 +79,7 @@ def test_build_state_tables_emits_four_manifested_endpoint_complete_tables(tmp_p
     with ZipFile(population_archive, "w") as output:
         output.writestr("unsafe/../../co_population.gpkg", "population")
         output.writestr("co/co_workplace.gpkg", "workplace")
-        output.writestr("co/social_networks/co_household_network.csv", "p1,p2,missing\n")
+        output.writestr("co/social_networks/co_household_network.csv", "p1,p2,missing\np2,p1\n")
         output.writestr("co/social_networks/co_daycare_network.csv", "p1\n")
         output.writestr("co/social_networks/co_school_network.csv", "p2\n")
         output.writestr("co/social_networks/co_work_network.csv", ",source,target\n0,p1,p2\n")
@@ -98,13 +115,12 @@ def test_build_state_tables_emits_four_manifested_endpoint_complete_tables(tmp_p
         "places": 4,
         "hh": 1,
         "persons": 2,
-        "social_networks": 1,
+        "social_networks": 2,
     }
     assert manifest["social_networks"]["excluded_unresolved_endpoint_rows"] == 1
+    assert manifest["social_networks"]["duplicate_source_rows"] == 1
+    assert manifest["social_networks"]["rows_by_network_kind"] == {"household": 1, "work": 1}
     assert manifest["social_networks"]["cross_state_ties"] is False
-    assert manifest["social_networks"]["excluded_source_networks"] == {
-        "work": "non-person-source work memberships; not person-person social ties"
-    }
     person_ids = set(pl.read_parquet(state_dir / "persons.parquet")["sp_id"])
     ties = pl.read_parquet(state_dir / "social_networks.parquet")
     assert set(ties["person_id_a"]).issubset(person_ids)
@@ -162,5 +178,5 @@ def test_build_state_tables_reads_real_geopackages_when_builder_extra_is_install
         "places": 4,
         "hh": 1,
         "persons": 2,
-        "social_networks": 1,
+        "social_networks": 2,
     }

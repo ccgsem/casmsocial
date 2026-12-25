@@ -4,8 +4,12 @@ from pathlib import Path
 import polars as pl
 import pytest
 
-from casmsocial.datasets.colorado_front_range import build_profile_schedules, load_profile
-from casmsocial.datasets.colorado_front_range.atus import normalize_atus_donor_diaries
+from casmsocial.datasets.colorado_front_range import build_profile_schedules, load_profile, profile_schedules
+from casmsocial.datasets.colorado_front_range.atus import (
+    assign_atus_donors,
+    normalize_atus_donor_diaries,
+    stage_atus_donor_diaries,
+)
 from casmsocial.datasets.colorado_front_range.sources import sha256_file
 
 
@@ -87,15 +91,16 @@ def _write_atus_extracts(root: Path) -> tuple[Path, Path, Path]:
         "TULINENO": [1, 1],
         "TUDIARYDAY": [2, 7],
         "TUFINLWGT": [2.0, 3.0],
-        "TELFS": [1, 5],
+        "TELFS": [1, 1],
     }).write_csv(respondents)
     pl.DataFrame({
         "TUCASEID": [101] * 4 + [102] * 4,
         "TUACTIVITY_N": [1, 2, 3, 4] * 2,
         "TUSTARTTIM": ["04:00:00", "08:00:00", "16:00:00", "16:30:00"] * 2,
         "TUSTOPTIME": ["08:00:00", "16:00:00", "16:30:00", "04:00:00"] * 2,
-        "TUTIER1CODE": [1, 4, 16, 11, 16, 4, 11, 16],
-        "TEWHERE": [1, 2, 13, 1, 13, 2, 1, 13],
+        "TUTIER1CODE": [1, 5, 18, 11, 18, 5, 11, 18],
+        "TUTIER2CODE": [1] * 8,
+        "TEWHERE": [-1, 2, 13, 1, 13, 2, 1, 13],
     }).write_csv(activities)
     pl.DataFrame({
         "TUCASEID": [101, 102],
@@ -141,19 +146,24 @@ def test_build_profile_schedules_covers_both_day_types_and_falls_back_unresolved
         201,
         201,
     ]
-    assert schedules.filter(
-        (pl.col("person_id") == 1) & (pl.col("day_type") == "weekday") & (pl.col("activity_kind") == "home")
-    ).is_empty()
+    weekday = schedules.filter((pl.col("person_id") == 1) & (pl.col("day_type") == "weekday"))
+    assert weekday.select("activity_kind", "start_minute", "end_minute").rows() == [
+        ("home", 0, 480),
+        ("work", 480, 960),
+        ("travel", 960, 990),
+        ("home", 990, 1440),
+    ]
+    assert {check["status"] for check in manifest["acceptance"]["plausibility"].values()} == {
+        "skipped_small_population"
+    }
     assert set(
         schedules.filter((pl.col("person_id") == 1) & (pl.col("location_source") == "home_anchor"))["place_id"]
     ) == {101}
-    assert schedules.filter(
-        (pl.col("person_id") == 1)
-        & (pl.col("day_type") == "weekend")
-        & (pl.col("location_source") == "boundary_travel_home_fallback")
-    ).select("activity_kind", "start_minute", "end_minute", "place_id").rows() == [
-        ("home", 0, 240, 101),
-        ("home", 750, 1440, 101),
+    weekend = schedules.filter((pl.col("person_id") == 1) & (pl.col("day_type") == "weekend"))
+    assert weekend.select("activity_kind", "start_minute", "end_minute", "place_id").rows() == [
+        ("home", 0, 480, 101),
+        ("work", 480, 960, 201),
+        ("home", 960, 1440, 101),
     ]
     assert schedules.filter((pl.col("person_id") == 2) & (pl.col("activity_kind") == "work")).is_empty()
     assert set(schedules.filter(pl.col("person_id") == 2)["place_id"].drop_nulls()) == {102}
@@ -189,9 +199,136 @@ def test_normalize_atus_diaries_repairs_gap_overlap_and_short_interval(tmp_path:
     manifest = normalize_atus_donor_diaries(path, tmp_path / "normalized", minimum_routable_minutes=10)
     result = pl.read_parquet(tmp_path / "normalized" / "atus_donor_activities_normalized.parquet")
 
-    assert result["start_minute"].to_list() == [0, 100, 110, 300, 405]
-    assert result["end_minute"].to_list() == [100, 110, 300, 405, 1440]
+    # The source diary starts at 04:00; the result starts at midnight.
+    assert result["activity_kind"].to_list() == ["home", "work", "travel", "home"]
+    assert result["start_minute"].to_list() == [0, 350, 540, 645]
+    assert result["end_minute"].to_list() == [350, 540, 645, 1440]
     assert manifest["normalization"]["compacted_short_intervals"] == 1
+
+
+def _stage(tmp_path: Path, episodes: list[tuple[str, str, int, int, int]]) -> pl.DataFrame:
+    """Stage one Monday diary given (start, stop, tier 1, tier 2, TEWHERE) episodes."""
+    respondents, activities, roster = _write_atus_extracts(tmp_path)
+    starts, stops, tier_1, tier_2, where = zip(*episodes, strict=True)
+    pl.DataFrame({
+        "TUCASEID": [101] * len(episodes),
+        "TUACTIVITY_N": list(range(1, len(episodes) + 1)),
+        "TUSTARTTIM": starts,
+        "TUSTOPTIME": stops,
+        "TUTIER1CODE": tier_1,
+        "TUTIER2CODE": tier_2,
+        "TEWHERE": where,
+    }).write_csv(activities)
+    stage_atus_donor_diaries(respondents, activities, roster, tmp_path / "staged")
+    return pl.read_parquet(tmp_path / "staged" / "atus_donor_activities.parquet")
+
+
+@pytest.mark.parametrize(
+    ("tier_1", "tier_2", "where", "expected"),
+    [
+        (5, 1, 2, "work"),
+        (5, 1, 11, "work"),
+        (5, 1, 1, "home"),  # working from home
+        (6, 1, 8, "school"),
+        (7, 1, 7, "shopping"),
+        (8, 4, 11, "healthcare"),
+        (8, 2, 30, "errand"),
+        (11, 1, 4, "meal"),
+        (11, 1, 1, "home"),  # eating at home
+        (11, 1, 2, "work"),  # lunch at the workplace
+        (12, 3, 1, "home"),  # television at home
+        (12, 1, 3, "social"),
+        (13, 1, 31, "recreation"),
+        (16, 1, 11, "other"),  # telephone calls, not travel
+        (18, 5, 12, "travel"),
+        (5, 1, 12, "travel"),  # driving for work
+    ],
+)
+def test_atus_episodes_are_placed_by_location_then_activity(tmp_path: Path, tier_1, tier_2, where, expected):
+    staged = _stage(tmp_path, [("04:00:00", "04:00:00", tier_1, tier_2, where)])
+
+    assert staged["activity_kind"].to_list() == [expected]
+
+
+def test_uncollected_locations_stay_put_until_the_respondent_travels(tmp_path: Path):
+    staged = _stage(
+        tmp_path,
+        [
+            ("04:00:00", "07:00:00", 1, 1, -1),  # asleep at home
+            ("07:00:00", "07:30:00", 18, 5, 12),
+            ("07:30:00", "08:00:00", 1, 2, -1),  # grooming on arrival at work
+            ("08:00:00", "16:00:00", 5, 1, 2),
+            ("16:00:00", "16:30:00", 18, 5, 12),
+            ("16:30:00", "04:00:00", 1, 1, -1),
+        ],
+    )
+
+    assert staged["activity_kind"].to_list() == ["home", "travel", "work", "work", "travel", "home"]
+
+
+def test_donor_matching_keeps_workers_with_employed_donors(tmp_path: Path):
+    people = 200
+    pl.DataFrame({
+        "person_id": range(people),
+        "age": [34] * people,
+        "sex_code": [1] * people,
+        "labor_force_status": [1, 5] * (people // 2),
+    }).write_parquet(tmp_path / "people.parquet")
+    donors = [(status, day) for status in (1, 2, 4, 5) for day in ("weekday", "weekend")]
+    pl.DataFrame({
+        "donor_id": [f"{status}-{day}" for status, day in donors],
+        "day_type": [day for _, day in donors],
+        "diary_weight": [1.0] * len(donors),
+        "age": [34] * len(donors),
+        "sex_code": [1] * len(donors),
+        "labor_force_status": [status for status, _ in donors],
+    }).write_parquet(tmp_path / "donors.parquet")
+
+    report = assign_atus_donors(tmp_path / "people.parquet", tmp_path / "donors.parquet", tmp_path, random_seed=1)
+    assigned = pl.read_parquet(tmp_path / "atus_donor_assignments.parquet")
+    status = (
+        assigned.group_by("match_employed").agg(pl.col("donor_id").str.head(1).unique().sort()).sort("match_employed")
+    )
+
+    assert report["output"]["match_level_counts"] == [{"match_level": "exact", "len": people * 2}]
+    assert status.rows() == [(False, ["4", "5"]), (True, ["1", "2"])]
+
+
+def test_schedule_acceptance_rejects_workers_who_do_not_go_to_work(tmp_path: Path, monkeypatch):
+    profile_dir = _write_profile_product(tmp_path / "profile")
+    respondents, activities, roster = _write_atus_extracts(tmp_path)
+    frame = pl.read_csv(activities).with_columns(pl.lit(1).alias("TEWHERE"))
+    frame.write_csv(activities)
+    monkeypatch.setattr(profile_schedules, "PLAUSIBILITY_MINIMUM_PERSONS", 1)
+
+    with pytest.raises(ValueError, match="weekday_worker_attendance_share"):
+        build_profile_schedules(profile_dir, respondents, activities, roster, _small_profile(), tmp_path / "schedules")
+    assert not (tmp_path / "schedules").exists()
+
+
+def test_donors_away_from_home_all_day_are_not_used(tmp_path: Path):
+    common = {
+        "day_type": "weekday",
+        "activity_sequence": 1,
+        "start_minute": 0,
+        "end_minute": 1440,
+        "atus_activity_code": 12,
+        "diary_weight": 1.0,
+        "age": 34,
+        "sex_code": 1,
+        "labor_force_status": 1,
+    }
+    path = tmp_path / "donors.parquet"
+    pl.DataFrame([
+        {"donor_id": "2024:1", "activity_kind": "social", "atus_location_code": 3, **common},
+        {"donor_id": "2024:2", "activity_kind": "home", "atus_location_code": 1, **common},
+    ]).write_parquet(path)
+
+    manifest = normalize_atus_donor_diaries(path, tmp_path / "normalized")
+    result = pl.read_parquet(tmp_path / "normalized" / "atus_donor_activities_normalized.parquet")
+
+    assert manifest["normalization"]["excluded_donors_away_all_day"] == 1
+    assert result["donor_id"].to_list() == ["2024:2"]
 
 
 def test_schedule_builder_rejects_tampered_profile_table(tmp_path: Path):

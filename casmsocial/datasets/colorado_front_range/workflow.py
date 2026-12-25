@@ -8,7 +8,7 @@ from pathlib import Path
 
 from casmsocial.datasets.colorado_front_range.destination_supply import build_profile_destinations
 from casmsocial.datasets.colorado_front_range.osf_ducklake import build_ducklake, validate_state_partitions
-from casmsocial.datasets.colorado_front_range.osf_tables import build_state_tables
+from casmsocial.datasets.colorado_front_range.osf_tables import TABLES_CONTRACT_VERSION, build_state_tables
 from casmsocial.datasets.colorado_front_range.profile_population import build_profile_population
 from casmsocial.datasets.colorado_front_range.profile_runtime import build_profile_runtime
 from casmsocial.datasets.colorado_front_range.profile_schedules import build_profile_schedules
@@ -102,6 +102,8 @@ def _cached_state_tables(
         return None
     manifest_path = Path(str(colorado["manifest_path"]))
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if manifest.get("tables_contract_version") != TABLES_CONTRACT_VERSION:
+        return None
     inputs = manifest.get("inputs", {})
     if not isinstance(inputs, dict):
         return None

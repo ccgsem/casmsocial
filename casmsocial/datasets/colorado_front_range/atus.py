@@ -24,6 +24,7 @@ ACTIVITY_COLUMNS = {
     "TUSTARTTIM",
     "TUSTOPTIME",
     "TUTIER1CODE",
+    "TUTIER2CODE",
     "TEWHERE",
 }
 NORMALIZED_COLUMNS = {
@@ -40,17 +41,44 @@ NORMALIZED_COLUMNS = {
     "sex_code",
     "labor_force_status",
 }
+# Major categories of the 2024 ATUS activity lexicon. Anything not listed is "other".
+ATUS_TRAVEL_CODE = 18
 ACTIVITY_KIND_BY_TIER_1 = {
-    1: "personal_care",
-    4: "work",
-    5: "school",
-    6: "shopping",
-    7: "healthcare",
-    10: "meal",
-    11: "social",
-    12: "recreation",
-    16: "travel",
+    5: "work",
+    6: "school",
+    7: "shopping",
+    8: "errand",  # professional and personal care services; medical care is split out below
+    9: "errand",  # household services
+    10: "errand",  # government services and civic obligations
+    11: "meal",
+    12: "social",
+    13: "recreation",
+    14: "social",  # religious activities; places of worship are social destinations
+    ATUS_TRAVEL_CODE: "travel",
 }
+HEALTHCARE_TIER_2_CODES = (4, 7)  # 0804 medical and care services, 0807 veterinary services
+# TEWHERE codes from the 2024 ATUS data dictionary. A place that names its own kind decides
+# where the person is, whatever they do there: a meal at work is at the workplace and
+# television at home is at home. Codes 8 (school), 11 (other place) and 89 (unspecified
+# place) are left to the activity.
+KIND_BY_LOCATION = {
+    1: "home",
+    2: "work",
+    3: "social",  # someone else's home
+    4: "meal",  # restaurant or bar
+    5: "social",  # place of worship
+    6: "shopping",
+    7: "shopping",
+    9: "recreation",  # outdoors away from home
+    10: "social",  # library
+    30: "errand",  # bank
+    31: "recreation",  # gym
+    32: "errand",  # post office
+}
+TRANSPORT_LOCATION_CODES = (*range(12, 22), 99)
+# Places where nobody starts the diary day asleep.
+DAYTIME_KINDS = ("work", "school", "shopping", "meal", "healthcare", "errand")
+EMPLOYED_STATUS_CODES = (1, 2)  # TELFS: employed at work, employed but absent
 
 
 def _require_columns(columns: set[str], required: set[str], label: str) -> None:
@@ -59,7 +87,7 @@ def _require_columns(columns: set[str], required: set[str], label: str) -> None:
 
 
 def _csv_columns(path: Path) -> set[str]:
-    return set(pl.read_csv(path, n_rows=0).columns)
+    return set(pl.read_csv(path, n_rows=0, infer_schema=False).columns)
 
 
 def _atus_time_to_diary_minute(column: str) -> pl.Expr:
@@ -67,6 +95,61 @@ def _atus_time_to_diary_minute(column: str) -> pl.Expr:
     hour = clock.str.extract(r"^(\d{1,2}):", 1).cast(pl.Int64)
     minute = clock.str.extract(r"^\d{1,2}:(\d{2})", 1).cast(pl.Int64)
     return ((hour * 60 + minute - DIARY_DAY_START_MINUTE) % 1440).cast(pl.Int64)
+
+
+def _activity_kind() -> pl.Expr:
+    """Classify an episode by where it happened, then by what the respondent did.
+
+    Returns null when ATUS did not collect a location (sleep, grooming, refusals).
+    """
+    activity = pl.col("atus_activity_code")
+    location = pl.col("atus_location_code")
+    return (
+        pl
+        .when((activity == ATUS_TRAVEL_CODE) | location.is_in(TRANSPORT_LOCATION_CODES))
+        .then(pl.lit("travel"))
+        .when(location < 0)
+        .then(None)
+        .when(location.is_in(list(KIND_BY_LOCATION)))
+        .then(location.replace_strict(KIND_BY_LOCATION, default=None, return_dtype=pl.String))
+        .when((activity == 8) & pl.col("atus_activity_tier_2").is_in(HEALTHCARE_TIER_2_CODES))
+        .then(pl.lit("healthcare"))
+        .otherwise(activity.replace_strict(ACTIVITY_KIND_BY_TIER_1, default="other", return_dtype=pl.String))
+    )
+
+
+def _fill_uncollected_locations(activities: pl.DataFrame) -> pl.DataFrame:
+    """Keep a respondent where they were until they travel; default to home.
+
+    Before the first trip, a daytime place that only shows up later means the trip there was
+    not reported, so the respondent starts the day at home.
+    """
+    stay = ["case_id", "stay"]
+    return (
+        activities
+        .sort("case_id", "activity_sequence")
+        .with_columns((pl.col("activity_kind") == "travel").fill_null(False).cum_sum().over("case_id").alias("stay"))
+        .with_columns(
+            pl
+            .when(pl.col("activity_kind") == "travel")
+            .then(None)
+            .otherwise(pl.col("activity_kind"))
+            .alias("stationary_kind")
+        )
+        .with_columns(pl.col("stationary_kind").forward_fill().over(stay))
+        .with_columns(pl.col("stationary_kind").backward_fill().over(stay).alias("next_kind"))
+        .with_columns(
+            pl
+            .when((pl.col("stay") == 0) & pl.col("next_kind").is_in(DAYTIME_KINDS))
+            .then(None)
+            .otherwise(pl.col("next_kind"))
+            .alias("next_kind")
+        )
+        .with_columns(
+            pl.coalesce("activity_kind", "stationary_kind", "next_kind", pl.lit("home")).alias("activity_kind")
+        )
+        .drop("stay", "stationary_kind", "next_kind")
+    )
 
 
 def stage_atus_donor_diaries(
@@ -137,6 +220,7 @@ def stage_atus_donor_diaries(
             pl.col("TUCASEID").cast(pl.String).alias("case_id"),
             pl.col("TUACTIVITY_N").cast(pl.Int64).alias("activity_sequence"),
             pl.col("TUTIER1CODE").cast(pl.Int64).alias("atus_activity_code"),
+            pl.col("TUTIER2CODE").cast(pl.Int64).alias("atus_activity_tier_2"),
             pl.col("TEWHERE").cast(pl.Int64).alias("atus_location_code"),
             _atus_time_to_diary_minute("TUSTARTTIM").alias("start_minute"),
             _atus_time_to_diary_minute("TUSTOPTIME").alias("raw_end_minute"),
@@ -148,12 +232,10 @@ def stage_atus_donor_diaries(
             .otherwise(pl.col("raw_end_minute"))
             .clip(upper_bound=1440)
             .alias("end_minute"),
-            pl
-            .col("atus_activity_code")
-            .replace_strict(ACTIVITY_KIND_BY_TIER_1, default="other")
-            .alias("activity_kind"),
+            _activity_kind().alias("activity_kind"),
         )
-        .drop("raw_end_minute")
+        .drop("raw_end_minute", "atus_activity_tier_2")
+        .pipe(_fill_uncollected_locations)
     )
 
     donors = (
@@ -234,13 +316,37 @@ def _compact_short_intervals(
     return rows, compacted
 
 
+def _to_midnight_clock(rows: list[dict[str, object]]) -> list[dict[str, object]]:
+    """Turn one complete 04:00-based diary into a midnight-based day.
+
+    The last four diary hours fall after midnight, so they become the first four
+    hours of the day. An interval that crosses midnight is split.
+    """
+    shifted: list[dict[str, object]] = []
+    for row in rows:
+        start = int(row["start_minute"]) + DIARY_DAY_START_MINUTE
+        end = int(row["end_minute"]) + DIARY_DAY_START_MINUTE
+        if start < 1440:
+            shifted.append({**row, "start_minute": start, "end_minute": min(end, 1440)})
+        if end > 1440:
+            shifted.append({**row, "start_minute": max(start, 1440) - 1440, "end_minute": end - 1440})
+    shifted.sort(key=lambda row: int(row["start_minute"]))
+    merged: list[dict[str, object]] = []
+    for row in shifted:
+        if merged and merged[-1]["activity_kind"] == row["activity_kind"]:
+            merged[-1]["end_minute"] = row["end_minute"]
+        else:
+            merged.append(row)
+    return merged
+
+
 def normalize_atus_donor_diaries(
     input_path: Path,
     output_dir: Path,
     *,
     minimum_routable_minutes: int = 10,
 ) -> dict[str, object]:
-    """Make every donor diary contiguous and complete over its 1,440 minutes."""
+    """Make every donor diary contiguous and complete from midnight to midnight."""
     if not input_path.is_file():
         raise FileNotFoundError(input_path)
     if minimum_routable_minutes < 1:
@@ -248,7 +354,7 @@ def normalize_atus_donor_diaries(
     donors = pl.read_parquet(input_path)
     _require_columns(set(donors.columns), NORMALIZED_COLUMNS, "ATUS donor activities")
     rows: list[dict[str, object]] = []
-    inserted_gaps = clipped_intervals = coalesced_intervals = compacted_intervals = 0
+    inserted_gaps = clipped_intervals = coalesced_intervals = compacted_intervals = boundary_travel = away_all_day = 0
     for _, plan in donors.sort("donor_id", "activity_sequence").group_by("donor_id", maintain_order=True):
         cursor = 0
         normalized: list[dict[str, object]] = []
@@ -277,12 +383,24 @@ def normalize_atus_donor_diaries(
         if cursor < 1440:
             normalized.append(_home_gap(normalized[-1], cursor, 1440))
             inserted_gaps += 1
+        for edge in {0, len(normalized) - 1}:
+            # The diary does not say where a trip under way at 04:00 started or ended.
+            if normalized[edge]["activity_kind"] == "travel":
+                normalized[edge]["activity_kind"] = "home"
+                boundary_travel += 1
+        normalized = _to_midnight_clock(normalized)
         normalized, compacted = _compact_short_intervals(normalized, minimum_routable_minutes)
+        if all(row["activity_kind"] != "home" for row in normalized):
+            # A day spent entirely elsewhere (a trip, a hotel) cannot be given to a resident.
+            away_all_day += 1
+            continue
         compacted_intervals += compacted
         for sequence, row in enumerate(normalized, start=1):
             row["activity_sequence"] = sequence
             rows.append(row)
 
+    if not rows:
+        raise ValueError("No ATUS donor spends part of the diary day at home")
     normalized = pl.DataFrame(
         rows,
         schema_overrides={
@@ -319,6 +437,9 @@ def normalize_atus_donor_diaries(
             "inserted_home_gaps": inserted_gaps,
             "clipped_overlaps": clipped_intervals,
             "coalesced_intervals": coalesced_intervals,
+            "boundary_travel_home_fallback": boundary_travel,
+            "excluded_donors_away_all_day": away_all_day,
+            "schedule_day_start_local_time": "00:00",
             "compacted_short_intervals": compacted_intervals,
         },
     }
@@ -327,8 +448,10 @@ def normalize_atus_donor_diaries(
 def _age_band(age: pl.Expr) -> pl.Expr:
     return (
         pl
+        .when(age < 18)
+        .then(pl.lit("15_17"))
         .when(age < 25)
-        .then(pl.lit("15_24"))
+        .then(pl.lit("18_24"))
         .when(age < 45)
         .then(pl.lit("25_44"))
         .when(age < 65)
@@ -354,14 +477,14 @@ def _candidate_set(
     day_type: str,
     age_band: str,
     sex_code: int,
-    labor_force_status: int,
+    employed: bool,
 ) -> tuple[pl.DataFrame, str]:
     options = [
         (
             (pl.col("day_type") == day_type)
             & (pl.col("age_band") == age_band)
             & (pl.col("sex_code") == sex_code)
-            & (pl.col("labor_force_status") == labor_force_status),
+            & (pl.col("employed") == employed),
             "exact",
         ),
         (
@@ -411,17 +534,23 @@ def assign_atus_donors(
         donors
         .select("donor_id", "day_type", "diary_weight", "age", "sex_code", "labor_force_status")
         .unique()
-        .with_columns(_age_band(pl.col("age")).alias("age_band"))
+        .with_columns(
+            _age_band(pl.col("age")).alias("age_band"),
+            pl.col("labor_force_status").is_in(EMPLOYED_STATUS_CODES).alias("employed"),
+        )
     )
     if not set(DAY_TYPES) <= set(donor_people["day_type"]):
         raise ValueError("ATUS donor activities must include weekday and weekend donors")
-    targets = people.with_columns(_age_band(pl.col("age")).alias("age_band"))
+    targets = people.with_columns(
+        _age_band(pl.col("age")).alias("age_band"),
+        pl.col("labor_force_status").is_in(EMPLOYED_STATUS_CODES).alias("employed"),
+    )
 
     assignments: list[pl.DataFrame] = []
     for day_index, day_type in enumerate(DAY_TYPES):
-        for stratum in targets.partition_by(["age_band", "sex_code", "labor_force_status"], as_dict=False):
-            age_band, sex_code, labor_status = stratum.select("age_band", "sex_code", "labor_force_status").row(0)
-            candidates, level = _candidate_set(donor_people, day_type, age_band, sex_code, labor_status)
+        for stratum in targets.partition_by(["age_band", "sex_code", "employed"], as_dict=False):
+            age_band, sex_code, employed = stratum.select("age_band", "sex_code", "employed").row(0)
+            candidates, level = _candidate_set(donor_people, day_type, age_band, sex_code, employed)
             weights = candidates["diary_weight"].to_numpy().astype(np.float64)
             if np.any(weights <= 0) or not np.isfinite(weights).all():
                 raise ValueError("ATUS donor diary_weight must be finite and positive")
@@ -439,7 +568,7 @@ def assign_atus_donors(
                     pl.lit(level).alias("match_level"),
                     pl.lit(age_band).alias("match_age_band"),
                     pl.lit(sex_code).cast(pl.Int64).alias("match_sex_code"),
-                    pl.lit(labor_status).cast(pl.Int64).alias("match_labor_force_status"),
+                    pl.lit(employed).alias("match_employed"),
                     pl.Series("selected_donor_weight", weights[positions]).cast(pl.Float64),
                     pl.lit(random_seed).cast(pl.Int64).alias("random_seed"),
                 )

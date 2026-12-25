@@ -27,14 +27,20 @@ PERSON_COLUMNS = ["id", "age", "gender", "assigned", "hhold", "htype", "wp", "ur
 WORKPLACE_COLUMNS = ["wp", "long", "lat"]
 EDUCATION_ID_COLUMN = "eduID"
 NETWORK_KINDS = ("household", "daycare", "school", "work")
-PERSON_SOCIAL_NETWORK_KINDS = ("household", "daycare", "school")
+# Raise this whenever the content of the tables changes for unchanged source archives.
+TABLES_CONTRACT_VERSION = 2
 
 
 def scoped_id(source_state: str, entity_kind: str, source_id: object) -> int:
     """Return a deterministic positive 63-bit identifier scoped by state and kind."""
     if source_id is None or not str(source_id).strip():
         raise ValueError(f"Missing source identifier for {entity_kind}")
-    payload = f"{source_state.upper()}:{entity_kind}:{str(source_id).strip()}".encode()
+    text = str(source_id).strip()
+    if entity_kind == "person":
+        # Person IDs start with a tract GEOID. The work-network ``source`` column keeps the
+        # GEOID's leading zero (08001...) and every other OSF column drops it (8001...).
+        text = text.lstrip("0") or text
+    payload = f"{source_state.upper()}:{entity_kind}:{text}".encode()
     value = int.from_bytes(hashlib.blake2b(payload, digest_size=8).digest(), "big") & ((1 << 63) - 1)
     return max(1, value)
 
@@ -250,7 +256,7 @@ def _network_frames(archive: Path, state: str, batch_size: int) -> Iterator[pl.D
     }
     with ZipFile(archive) as source_zip:
         members = source_zip.namelist()
-        for network_kind in PERSON_SOCIAL_NETWORK_KINDS:
+        for network_kind in NETWORK_KINDS:
             member = find_member(members, network_kind, state)
             with source_zip.open(member) as binary_source:
                 with TextIOWrapper(binary_source, encoding="utf-8", newline="") as source:
@@ -295,7 +301,8 @@ def _sql_path(path: Path) -> str:
     return str(path).replace("'", "''")
 
 
-def _write_social_networks(archive: Path, state: str, persons: Path, destination: Path) -> tuple[int, int]:
+def _write_social_networks(archive: Path, state: str, persons: Path, destination: Path) -> dict[str, object]:
+    """Write unique endpoint-complete ties and count why source rows were left out."""
     raw_path = destination.with_name("social_networks_raw.parquet")
     raw_count = _write_batches(_network_frames(archive, state, 100_000), raw_path)
     connection = duckdb.connect()
@@ -306,10 +313,21 @@ def _write_social_networks(archive: Path, state: str, persons: Path, destination
             f"SEMI JOIN read_parquet('{_sql_path(persons)}') b ON r.person_id_b = b.sp_id) "
             f"TO '{_sql_path(destination)}' (FORMAT PARQUET, COMPRESSION ZSTD)"
         )
-        output_count = connection.execute(f"SELECT count(*) FROM read_parquet('{_sql_path(destination)}')").fetchone()[
-            0
-        ]
-        return output_count, raw_count - output_count
+        distinct_count = connection.execute(
+            f"SELECT count(*) FROM (SELECT DISTINCT * FROM read_parquet('{_sql_path(raw_path)}'))"
+        ).fetchone()[0]
+        by_kind = dict(
+            connection.execute(
+                f"SELECT network_kind, count(*) FROM read_parquet('{_sql_path(destination)}') GROUP BY 1 ORDER BY 1"
+            ).fetchall()
+        )
+        output_count = sum(by_kind.values())
+        return {
+            "rows": output_count,
+            "rows_by_network_kind": by_kind,
+            "duplicate_source_rows": raw_count - distinct_count,
+            "excluded_unresolved_endpoint_rows": distinct_count - output_count,
+        }
     finally:
         connection.close()
         raw_path.unlink(missing_ok=True)
@@ -407,13 +425,12 @@ def build_state_tables(
         finally:
             connection.close()
 
-    social_count, excluded_endpoints = _write_social_networks(
-        archive, state, person_path, state_dir / "social_networks.parquet"
-    )
+    social = _write_social_networks(archive, state, person_path, state_dir / "social_networks.parquet")
     outputs = {name: state_dir / f"{name}.parquet" for name in TABLE_NAMES}
     output_population_rows = pl.scan_parquet(person_path).select(pl.len()).collect().item()
     manifest: dict[str, object] = {
         "schema_version": 1,
+        "tables_contract_version": TABLES_CONTRACT_VERSION,
         "state": state,
         "inputs": {
             "population_archive": {
@@ -440,13 +457,14 @@ def build_state_tables(
         "social_networks": {
             "cross_state_ties": False,
             "semantics": "state-archive-local person-person potential ties only",
-            "excluded_unresolved_endpoint_rows": excluded_endpoints,
-            "excluded_source_networks": {"work": "non-person-source work memberships; not person-person social ties"},
+            "rows_by_network_kind": social["rows_by_network_kind"],
+            "duplicate_source_rows": social["duplicate_source_rows"],
+            "excluded_unresolved_endpoint_rows": social["excluded_unresolved_endpoint_rows"],
         },
         "tables": {
             name: {
                 "path": str(path),
-                "rows": social_count
+                "rows": social["rows"]
                 if name == "social_networks"
                 else pl.scan_parquet(path).select(pl.len()).collect().item(),
                 "sha256": sha256_file(path),
