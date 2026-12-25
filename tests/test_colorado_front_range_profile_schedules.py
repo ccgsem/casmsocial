@@ -237,7 +237,10 @@ def _stage(tmp_path: Path, episodes: list[tuple[str, str, int, int, int]]) -> pl
         (11, 1, 1, "home"),  # eating at home
         (11, 1, 2, "work"),  # lunch at the workplace
         (12, 3, 1, "home"),  # television at home
-        (12, 1, 3, "social"),
+        (12, 1, 3, "visit"),
+        (11, 1, 3, "visit"),  # dinner at a friend's home
+        (14, 1, 5, "social"),  # place of worship
+        (12, 3, 10, "social"),  # library
         (13, 1, 31, "recreation"),
         (16, 1, 11, "other"),  # telephone calls, not travel
         (18, 5, 12, "travel"),
@@ -264,6 +267,30 @@ def test_uncollected_locations_stay_put_until_the_respondent_travels(tmp_path: P
     )
 
     assert staged["activity_kind"].to_list() == ["home", "travel", "work", "work", "travel", "home"]
+
+
+def test_visit_then_worship_stays_two_places_and_keeps_one_weekday_home(tmp_path: Path):
+    profile_dir = _write_profile_product(tmp_path / "profile")
+    respondents, activities, roster = _write_atus_extracts(tmp_path)
+    pl.DataFrame({
+        "TUCASEID": [101] * 4 + [102],
+        "TUACTIVITY_N": [1, 2, 3, 4, 1],
+        "TUSTARTTIM": ["04:00:00", "08:00:00", "10:00:00", "12:00:00", "04:00:00"],
+        "TUSTOPTIME": ["08:00:00", "10:00:00", "12:00:00", "04:00:00", "04:00:00"],
+        "TUTIER1CODE": [1, 12, 14, 1, 1],
+        "TUTIER2CODE": [1] * 5,
+        "TEWHERE": [3, 3, 5, 1, 1],
+    }).write_csv(activities)
+
+    manifest = build_profile_schedules(
+        profile_dir, respondents, activities, roster, _small_profile(), tmp_path / "schedules"
+    )
+    weekday = pl.read_parquet(tmp_path / "schedules" / "daily_activities.parquet").filter(
+        (pl.col("person_id") == 1) & (pl.col("day_type") == "weekday")
+    )
+
+    assert weekday["activity_kind"].to_list() == ["home", "visit", "social", "home"]
+    assert manifest["acceptance"]["checks"]["persons_without_exactly_one_weekday_home"] == 0
 
 
 def test_donor_matching_keeps_workers_with_employed_donors(tmp_path: Path):

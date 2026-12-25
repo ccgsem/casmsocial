@@ -34,9 +34,9 @@ ACTIVITY_IDS = {
     "healthcare": 9,
     "errand": 10,
     "other": 11,
+    "visit": 7,  # socializing at another household; sp_act_id tells it from a public venue
 }
 ANCHOR_COLUMNS = {
-    "home": "sp_hh_id",
     "work": "sp_work_id",
     "school": "sp_school_id",
     "daycare": "sp_daycare_id",
@@ -103,7 +103,7 @@ def _fingerprint(
     profile: ColoradoDatasetProfile,
 ) -> dict[str, object]:
     return {
-        "runtime_contract_version": 3,
+        "runtime_contract_version": 4,
         "profile_manifest_sha256": sha256_file(profile_dir / "manifest.json"),
         "destination_manifest_sha256": sha256_file(destination_dir / "manifest.json"),
         "profile": profile.model_dump(mode="json"),
@@ -317,15 +317,16 @@ def _combine_and_validate(
             ).fetchone()[0],
             "mismatched_stationary_place_kinds": connection.execute(
                 f"SELECT count(*) FROM {output} activity JOIN {supply} place ON activity.place_id = place.place_id "
-                "WHERE activity.activity_kind <> 'travel' AND activity.activity_kind <> place.activity_kind"
+                "WHERE activity.activity_kind <> 'travel' AND "
+                "CASE activity.activity_kind WHEN 'visit' THEN 'home' ELSE activity.activity_kind END <> place.activity_kind"
             ).fetchone()[0],
             "travel_rows_with_places": connection.execute(
                 f"SELECT count(*) FROM {output} WHERE activity_kind = 'travel' AND place_id IS NOT NULL"
             ).fetchone()[0],
             "capacity_exceedances": connection.execute(
                 f"WITH events AS (SELECT day_type, place_id, start_minute event_minute, 1 delta FROM {output} "
-                "WHERE activity_kind NOT IN ('travel', 'home') UNION ALL SELECT day_type, place_id, end_minute, -1 FROM "
-                f"{output} WHERE activity_kind NOT IN ('travel', 'home')), minute_delta AS (SELECT day_type, place_id, "
+                "WHERE activity_kind NOT IN ('travel', 'home', 'visit') UNION ALL SELECT day_type, place_id, end_minute, -1 FROM "
+                f"{output} WHERE activity_kind NOT IN ('travel', 'home', 'visit')), minute_delta AS (SELECT day_type, place_id, "
                 "event_minute, sum(delta) delta FROM events GROUP BY day_type, place_id, event_minute), occupancy AS "
                 "(SELECT day_type, place_id, sum(delta) OVER (PARTITION BY day_type, place_id ORDER BY event_minute) "
                 "occupancy FROM minute_delta), peaks AS (SELECT day_type, place_id, max(occupancy) peak FROM occupancy "
@@ -393,9 +394,14 @@ def _export_runtime_tables(
             anchor_expressions.append(
                 f"first(place_id ORDER BY activity_sequence) FILTER (WHERE activity_kind = '{kind}')::BIGINT {column}"
             )
+        # The household comes from the population: a visit is not a home stay, and someone whose
+        # trip home did not fit the day has no home stay at all.
         connection.execute(
-            f"COPY (SELECT person_id::BIGINT sp_id, {', '.join(anchor_expressions)} FROM selected GROUP BY person_id "
-            f"ORDER BY person_id) TO '{_sql_path(output_dir / 'persons.parquet')}' (FORMAT PARQUET, COMPRESSION ZSTD)"
+            f"COPY (SELECT person_id::BIGINT sp_id, any_value(household.sp_home_id)::BIGINT sp_hh_id, "
+            f"{', '.join(anchor_expressions)} FROM selected "
+            f"JOIN read_parquet('{_sql_path(profile_dir / 'persons.parquet')}') person ON selected.person_id = person.sp_id "
+            f"JOIN read_parquet('{_sql_path(profile_dir / 'hh.parquet')}') household ON person.sp_hh_id = household.sp_id "
+            f"GROUP BY person_id ORDER BY person_id) TO '{_sql_path(output_dir / 'persons.parquet')}' (FORMAT PARQUET, COMPRESSION ZSTD)"
         )
         people = _sql_path(output_dir / "persons.parquet")
         connection.execute(
@@ -408,7 +414,8 @@ def _export_runtime_tables(
             "source.activity_kind place_type, 'colorado-' || source.activity_kind || '-' || source.place_id place_name, "
             f"source.latitude::DOUBLE latitude, source.longitude::DOUBLE longitude FROM read_parquet('{supply}') source "
             "JOIN (SELECT DISTINCT sp_act_id place_id FROM read_parquet('"
-            f"{_sql_path(output_dir / 'activities.parquet')}')) used USING (place_id) ORDER BY source.place_id) "
+            f"{_sql_path(output_dir / 'activities.parquet')}') UNION "
+            f"SELECT sp_hh_id FROM read_parquet('{people}')) used USING (place_id) ORDER BY source.place_id) "
             f"TO '{_sql_path(output_dir / 'places.parquet')}' (FORMAT PARQUET, COMPRESSION ZSTD)"
         )
         source_ties = _sql_path(profile_dir / "social_networks.parquet")
@@ -421,7 +428,7 @@ def _export_runtime_tables(
         )
     finally:
         connection.close()
-    activity_map = {str(value): key for key, value in ACTIVITY_IDS.items()}
+    activity_map = {str(value): key for key, value in ACTIVITY_IDS.items() if key != "visit"}
     (output_dir / "activity_id_map.json").write_text(
         json.dumps(activity_map, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )

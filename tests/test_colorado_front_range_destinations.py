@@ -1,4 +1,5 @@
 import json
+import shutil
 from pathlib import Path
 
 import geopandas as gpd
@@ -11,7 +12,7 @@ from casmsocial.datasets.colorado_front_range import (
     build_profile_destinations,
     load_profile,
 )
-from casmsocial.datasets.colorado_front_range.destination_supply import _category
+from casmsocial.datasets.colorado_front_range.destination_supply import _assign_destinations, _category
 from casmsocial.datasets.colorado_front_range.sources import sha256_file
 
 
@@ -274,3 +275,81 @@ def test_build_destinations_assigns_administrative_cbsas_and_event_places(tmp_pa
             output,
             minimum_places_per_activity_kind=1,
         )
+
+
+def _visit_assignment(root: Path, ties: list[tuple[int, int]], host_away: tuple[int, ...] = ()) -> tuple:
+    """Assign one weekday visit by person 1, who lives alone at home 101.
+
+    Homes 102 to 104 share the grid cell of home 101, home 105 is 9 km away and home 106 is 80 km away.
+    """
+    shutil.rmtree(root, ignore_errors=True)
+    root.mkdir()
+    homes = [101, 102, 103, 104, 105, 106]
+    latitudes = [40.01, 40.011, 40.012, 40.013, 40.09, 40.73]
+    people = range(1, 7)
+    pl.DataFrame({
+        "sp_id": people,
+        "sp_hh_id": [home - 90 for home in homes],
+        "home_cbsa_code": ["14540"] * 6,
+        "home_latitude": latitudes,
+        "home_longitude": [-105.01] * 6,
+    }).write_parquet(root / "persons.parquet")
+    pl.DataFrame({"sp_id": [home - 90 for home in homes], "sp_home_id": homes}).write_parquet(root / "hh.parquet")
+    pl.DataFrame(ties, schema={"person_id_a": pl.Int64, "person_id_b": pl.Int64}, orient="row").write_parquet(
+        root / "social_networks.parquet"
+    )
+    pl.DataFrame({
+        "place_id": [*homes, -1],
+        "activity_kind": ["home"] * 6 + ["social"],
+        "latitude": [*latitudes, 40.01],
+        "longitude": [-105.01] * 7,
+        "cbsa_code": ["14540"] * 7,
+        "supply_source": ["synthetic_home"] * 6 + ["openstreetmap_scenario_capacity"],
+    }).write_parquet(root / "supply.parquet")
+    rows = []
+    for person, home in zip(people, homes, strict=True):
+        middle = "visit" if person == 1 else "social" if person in host_away else "home"
+        for sequence, (kind, start, end) in enumerate((("home", 0, 600), (middle, 600, 720), ("social", 720, 1440))):
+            rows.append((person, "weekday", sequence, kind, start, end, home, "home_anchor", "test"))
+    columns = "person_id day_type activity_sequence activity_kind start_minute end_minute place_id location_source"
+    pl.DataFrame(rows, schema=[*columns.split(), "schedule_source"], orient="row").write_parquet(
+        root / "daily_activities.parquet"
+    )
+    report = _assign_destinations(root, root, root / "supply.parquet", root / "assigned.parquet")
+    assigned = pl.read_parquet(root / "assigned.parquet").filter(pl.col("person_id") == 1)
+    return report, assigned.select("activity_kind", "place_id", "location_source").rows()
+
+
+def test_visits_go_to_a_tied_household_and_public_social_stays_do_not(tmp_path: Path):
+    report, stays = _visit_assignment(tmp_path / "work", [(5, 1)])
+
+    assert stays == [
+        ("home", 101, "home_anchor"),
+        ("visit", 105, "tied_household"),
+        ("social", -1, "sampled_destination"),
+    ]
+    assert report["visits"]["to_tied_household_with_host_at_home"] == 1
+    assert report["acceptance"]["checks"]["visits_without_another_household"] == 0
+
+
+def test_visits_prefer_a_tied_host_who_is_at_home(tmp_path: Path):
+    ties = [(1, 2), (1, 3), (1, 4)]
+
+    for at_home in (2, 3, 4):
+        away = tuple({2, 3, 4} - {at_home})
+        _, stays = _visit_assignment(tmp_path / "work", ties, host_away=away)
+        assert stays[1] == ("visit", 100 + at_home, "tied_household")
+    report, stays = _visit_assignment(tmp_path / "work", ties, host_away=(2, 3, 4))
+    assert stays[1][2] == "tied_household"
+    assert report["visits"]["to_tied_household_with_host_at_home"] == 0
+
+
+@pytest.mark.parametrize("ties", [[], [(1, 6)]])
+def test_visits_without_a_reachable_tie_use_a_nearby_household(tmp_path: Path, ties):
+    report, stays = _visit_assignment(tmp_path / "work", ties)
+    _, repeated = _visit_assignment(tmp_path / "work", ties)
+
+    assert stays[1][1] in {102, 103, 104}
+    assert stays[1][2] == "nearby_household"
+    assert stays == repeated
+    assert report["visits"]["to_nearby_household"] == 1

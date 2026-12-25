@@ -59,6 +59,9 @@ MAPPING = {
 }
 BASE_CAPACITY = {"shopping": 75, "meal": 50, "healthcare": 40, "recreation": 125, "social": 75, "errand": 30}
 DISCRETIONARY_KINDS = (*MAPPING, "other")
+# Work ties often join people who live at opposite ends of a metro area. Beyond this distance a
+# visit rarely fits the diary, so the visitor calls on a nearby household instead.
+MAXIMUM_TIED_VISIT_KM = 15.0
 OUTPUT_FILES = {
     "osm_pois": "osm_pois.parquet",
     "destination_supply": "destination_supply.parquet",
@@ -329,6 +332,69 @@ def _build_destination_supply(
     }
 
 
+def _assign_visit_homes(connection: duckdb.DuckDBPyConnection, profile_dir: Path) -> None:
+    """Choose another household for every stay at someone else's home.
+
+    The host is a person the visitor has a tie with outside their own household, preferably one who
+    is at home at the time. A visitor without such a tie calls on a household in their home grid
+    cell, or in their CBSA when they live in the only household of the cell.
+    """
+    households = _sql_path(profile_dir / "hh.parquet")
+    ties = _sql_path(profile_dir / "social_networks.parquet")
+    connection.execute(
+        "CREATE TEMP TABLE homes AS SELECT *, "
+        "row_number() OVER (PARTITION BY cbsa_code, grid_cell ORDER BY place_id) grid_rank, "
+        "count(*) OVER (PARTITION BY cbsa_code, grid_cell) grid_homes, "
+        "row_number() OVER (PARTITION BY cbsa_code ORDER BY place_id) cbsa_rank, "
+        "count(*) OVER (PARTITION BY cbsa_code) cbsa_homes FROM (SELECT place_id, cbsa_code, latitude, longitude, "
+        "floor(latitude * 20)::BIGINT || ':' || floor(longitude * 20)::BIGINT grid_cell "
+        "FROM supply WHERE activity_kind = 'home')"
+    )
+    connection.execute(
+        "CREATE TEMP TABLE residents AS SELECT person.sp_id::BIGINT person_id, home.* FROM people person "
+        f"JOIN read_parquet('{households}') household ON person.sp_hh_id = household.sp_id "
+        "JOIN homes home ON household.sp_home_id = home.place_id"
+    )
+    connection.execute(
+        "CREATE TEMP TABLE visits AS SELECT activity.day_type, activity.source_sequence, "
+        "(activity.start_minute + activity.end_minute) / 2 midpoint, resident.* "
+        "FROM stationary_source activity JOIN residents resident USING (person_id) WHERE activity.activity_kind = 'visit'"
+    )
+    connection.execute(
+        "CREATE TEMP VIEW tied_visits AS WITH ties AS ("
+        f"SELECT person_id_a person_id, person_id_b host_id FROM read_parquet('{ties}') UNION "
+        f"SELECT person_id_b, person_id_a FROM read_parquet('{ties}')), "
+        "candidates AS (SELECT visit.person_id, visit.day_type, visit.source_sequence, visit.midpoint, "
+        "host.person_id host_id, host.place_id FROM visits visit JOIN ties USING (person_id) "
+        "JOIN residents host ON ties.host_id = host.person_id WHERE host.place_id <> visit.place_id "
+        "AND 2 * 6371.0088 * asin(sqrt(pow(sin(radians(host.latitude - visit.latitude) / 2), 2) "
+        "+ cos(radians(visit.latitude)) * cos(radians(host.latitude)) "
+        f"* pow(sin(radians(host.longitude - visit.longitude) / 2), 2))) <= {MAXIMUM_TIED_VISIT_KM}), "
+        "homes_to_visit AS (SELECT candidate.person_id, candidate.day_type, candidate.source_sequence, "
+        "candidate.place_id, bool_or(stay.person_id IS NOT NULL) host_at_home FROM candidates candidate "
+        "LEFT JOIN stationary_source stay ON stay.activity_kind IN ('home', 'personal_care') "
+        "AND stay.person_id = candidate.host_id AND stay.day_type = candidate.day_type "
+        "AND stay.start_minute <= candidate.midpoint AND stay.end_minute > candidate.midpoint GROUP BY ALL) "
+        "SELECT * FROM homes_to_visit QUALIFY row_number() OVER (PARTITION BY person_id, day_type, source_sequence "
+        "ORDER BY host_at_home DESC, hash(person_id, day_type, source_sequence, place_id), place_id) = 1"
+    )
+    # Counting 1 to homes - 1 places on from the visitor's own home never returns to it.
+    connection.execute(
+        "CREATE TEMP TABLE visit_homes AS WITH steps AS (SELECT *, "
+        "(hash(person_id, day_type, source_sequence, 'visit') % nullif(grid_homes - 1, 0))::BIGINT grid_step, "
+        "(hash(person_id, day_type, source_sequence, 'visit') % nullif(cbsa_homes - 1, 0))::BIGINT cbsa_step FROM visits) "
+        "SELECT visit.person_id, visit.day_type, visit.source_sequence, "
+        "coalesce(tied.place_id, near.place_id, metro.place_id) visit_place_id, "
+        "CASE WHEN tied.place_id IS NOT NULL THEN 'tied_household' ELSE 'nearby_household' END visit_source, "
+        "coalesce(tied.host_at_home, false) host_at_home FROM steps visit "
+        "LEFT JOIN tied_visits tied USING (person_id, day_type, source_sequence) "
+        "LEFT JOIN homes near ON near.cbsa_code = visit.cbsa_code AND near.grid_cell = visit.grid_cell "
+        "AND near.grid_rank = 1 + (visit.grid_rank + visit.grid_step) % visit.grid_homes "
+        "LEFT JOIN homes metro ON metro.cbsa_code = visit.cbsa_code "
+        "AND metro.cbsa_rank = 1 + (visit.cbsa_rank + visit.cbsa_step) % visit.cbsa_homes"
+    )
+
+
 def _assign_destinations(
     profile_dir: Path,
     schedule_dir: Path,
@@ -369,14 +435,16 @@ def _assign_destinations(
             "coalesce(next_stationary_start, end_minute)::BIGINT end_minute, place_id, location_source, schedule_source "
             "FROM source WHERE activity_kind <> 'travel'"
         )
+        _assign_visit_homes(connection, profile_dir)
         discretionary = ", ".join(f"'{kind}'" for kind in DISCRETIONARY_KINDS)
         connection.execute(
             "CREATE TEMP VIEW selected AS WITH base AS (SELECT activity.*, person.home_cbsa_code, "
             "floor(person.home_latitude * 20)::BIGINT || ':' || floor(person.home_longitude * 20)::BIGINT home_grid_cell, "
-            f"CASE WHEN activity.activity_kind IN ({discretionary}, 'home', 'work', 'school', 'daycare') "
+            f"CASE WHEN activity.activity_kind IN ({discretionary}, 'visit', 'home', 'work', 'school', 'daycare') "
             "THEN activity.activity_kind ELSE 'home' END routed_kind "
             "FROM stationary_source activity JOIN people person ON activity.person_id = person.sp_id), choices AS ("
-            "SELECT base.*, coalesce(local.place_id, fallback.place_id) destination_place_id FROM base "
+            "SELECT base.*, coalesce(local.place_id, fallback.place_id) destination_place_id, visit_place_id, visit_source FROM base "
+            "LEFT JOIN visit_homes USING (person_id, day_type, source_sequence) "
             "LEFT JOIN destination_counts counts ON base.routed_kind = counts.activity_kind "
             "AND base.home_cbsa_code = counts.cbsa_code AND base.home_grid_cell = counts.grid_cell "
             "LEFT JOIN destination_ranked local ON base.routed_kind = local.activity_kind "
@@ -389,8 +457,10 @@ def _assign_destinations(
             " % fallback_count.destination_count)) SELECT person_id, day_type, row_number() OVER "
             "(PARTITION BY person_id, day_type ORDER BY source_sequence) - 1 AS activity_sequence, routed_kind activity_kind, "
             "activity_kind activity_purpose, start_minute, end_minute, CASE WHEN routed_kind IN ("
-            f"{discretionary}) THEN destination_place_id ELSE place_id END::BIGINT place_id, CASE WHEN activity_kind IN ("
-            f"{discretionary}) THEN 'sampled_destination' WHEN routed_kind = 'home' THEN 'home_anchor' "
+            f"{discretionary}) THEN destination_place_id WHEN routed_kind = 'visit' THEN visit_place_id "
+            "ELSE place_id END::BIGINT place_id, CASE WHEN activity_kind IN ("
+            f"{discretionary}) THEN 'sampled_destination' WHEN routed_kind = 'visit' THEN visit_source "
+            "WHEN routed_kind = 'home' THEN 'home_anchor' "
             "ELSE location_source END location_source, schedule_source FROM choices"
         )
         missing = connection.execute("SELECT count(*) FROM selected WHERE place_id IS NULL").fetchone()[0]
@@ -408,6 +478,11 @@ def _assign_destinations(
             "unassigned_discretionary_events": connection.execute(
                 f"SELECT count(*) FROM {output} WHERE activity_kind IN ({discretionary}) "
                 "AND location_source <> 'sampled_destination'"
+            ).fetchone()[0],
+            "visits_without_another_household": connection.execute(
+                f"SELECT count(*) FROM {output} activity JOIN residents ON activity.person_id = residents.person_id "
+                "LEFT JOIN homes ON activity.place_id = homes.place_id WHERE activity.activity_kind = 'visit' "
+                "AND (homes.place_id IS NULL OR homes.place_id = residents.place_id)"
             ).fetchone()[0],
             "invalid_intervals": connection.execute(
                 f"SELECT count(*) FROM {output} WHERE start_minute < 0 OR end_minute > 1440 OR start_minute >= end_minute"
@@ -430,6 +505,10 @@ def _assign_destinations(
                 f"SELECT count(*) FROM {output} WHERE activity_kind IN ({discretionary})"
             ).fetchone()[0],
         }
+        visits = connection.execute(
+            "SELECT count(*), count(*) FILTER (WHERE visit_source = 'tied_household'), "
+            "count(*) FILTER (WHERE host_at_home) FROM visit_homes"
+        ).fetchone()
     finally:
         connection.close()
     if any(checks.values()):
@@ -437,6 +516,14 @@ def _assign_destinations(
     return {
         "policy": "event_level_deterministic_home_grid_then_cbsa_fallback",
         "counts": counts,
+        "visits": {
+            "policy": "tied_household_then_home_grid_then_cbsa_fallback",
+            "maximum_tied_visit_km": MAXIMUM_TIED_VISIT_KM,
+            "events": visits[0],
+            "to_tied_household": visits[1],
+            "to_tied_household_with_host_at_home": visits[2],
+            "to_nearby_household": visits[0] - visits[1],
+        },
         "acceptance": {"status": "passed", "required_zero": list(checks), "checks": checks},
     }
 
@@ -452,7 +539,7 @@ def _fingerprint(
     full_population_capacity_multiplier: float | None,
 ) -> dict[str, object]:
     return {
-        "destination_contract_version": 2,
+        "destination_contract_version": 3,
         "profile_manifest_sha256": sha256_file(profile_dir / "manifest.json"),
         "schedule_manifest_sha256": sha256_file(schedule_dir / "manifest.json"),
         "osm": {"path": str(osm_path), "sha256": sha256_file(osm_path)},
