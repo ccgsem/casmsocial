@@ -96,7 +96,14 @@ def test_build_state_tables_emits_four_manifested_endpoint_complete_tables(tmp_p
         elif path.name == "workplace.gpkg":
             yield pl.DataFrame({"wp": ["cow1"], "long": [-104.8], "lat": [39.8]})
         elif path.name == "school.gpkg":
-            yield pl.DataFrame({"eduID": ["cos1"], "longitude": [-104.7], "latitude": [39.6]})
+            yield pl.DataFrame({
+                "eduID": ["cos1"],
+                "longitude": [-104.7],
+                "latitude": [39.6],
+                "ENROLLMENT": [10],
+                "s_age": [12],
+                "e_age": [14],
+            })
         else:
             yield pl.DataFrame({"eduID": ["cod1"], "longitude": [-104.6], "latitude": [39.5], "ENROLLMENT": [10]})
 
@@ -147,9 +154,11 @@ def test_build_state_tables_reads_real_geopackages_when_builder_extra_is_install
         geometry=[geometry.Point(-104.8, 39.8)],
         crs="EPSG:4326",
     ).to_file(workplace_path)
-    geopandas.GeoDataFrame({"eduID": ["cos1"]}, geometry=[geometry.Point(-104.7, 39.6)], crs="EPSG:4326").to_file(
-        school_path
-    )
+    geopandas.GeoDataFrame(
+        {"eduID": ["cos1"], "ENROLLMENT": [10], "s_age": [12], "e_age": [14]},
+        geometry=[geometry.Point(-104.7, 39.6)],
+        crs="EPSG:4326",
+    ).to_file(school_path)
     geopandas.GeoDataFrame(
         {"eduID": ["cod1"], "ENROLLMENT": [10]}, geometry=[geometry.Point(-104.6, 39.5)], crs="EPSG:4326"
     ).to_file(daycare_path)
