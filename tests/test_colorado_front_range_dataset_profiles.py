@@ -16,10 +16,11 @@ def test_colorado_profiles_are_standalone_versioned_contracts():
     assert set(profiles) == {
         "example-1k",
         "example-10k",
+        "louisville",
         "north-corridor-full",
         "six-metro-full",
     }
-    assert len({profile["profile_id"] for profile in profiles.values()}) == 4
+    assert len({profile["profile_id"] for profile in profiles.values()}) == 5
     for profile in profiles.values():
         assert profile["schema_version"] == 1
         assert profile["profile_version"] == "1.0.0"
@@ -40,6 +41,13 @@ def test_supported_profiles_preserve_current_four_cbsa_scope():
     assert profiles["example-1k"]["population"]["person_limit"] == 1_000
     assert profiles["example-10k"]["population"]["person_limit"] == 10_000
     assert profiles["north-corridor-full"]["population"]["person_limit"] is None
+
+
+def test_louisville_profile_keeps_every_resident_of_one_city():
+    profile = _profiles()["louisville"]
+    assert profile["geography"]["home_cbsa_codes"] == ["14540"]
+    assert profile["geography"]["home_municipality"] == "Louisville"
+    assert profile["population"]["mode"] == "full_boundary_population"
 
 
 def test_six_metro_profile_is_planned_until_acceptance_blockers_pass():

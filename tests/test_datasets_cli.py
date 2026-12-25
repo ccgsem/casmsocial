@@ -12,6 +12,7 @@ def test_bundled_profiles_load_without_private_repository_dependency():
     assert list_profiles() == [
         "example-10k",
         "example-1k",
+        "louisville",
         "north-corridor-full",
         "six-metro-full",
     ]

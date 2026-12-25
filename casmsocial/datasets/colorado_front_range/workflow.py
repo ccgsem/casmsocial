@@ -214,6 +214,7 @@ def build_colorado_profile(
         counties,
         profile,
         population_dir,
+        osm_path=osm,
         batch_size=batch_size,
         allow_planned=allow_planned,
         overwrite=overwrite,

@@ -9,6 +9,7 @@ from shapely.geometry import box
 
 from casmsocial.datasets.colorado_front_range import build_profile_population, load_profile
 from casmsocial.datasets.colorado_front_range.osf_ducklake import build_ducklake
+from casmsocial.datasets.colorado_front_range.profiles import ColoradoDatasetProfile
 from casmsocial.datasets.colorado_front_range.sources import sha256_file
 
 
@@ -180,6 +181,62 @@ def test_full_profile_selects_every_person_in_boundary(tmp_path: Path):
 
     assert manifest["counts"]["persons"] == 8
     assert manifest["sampling"]["method"] == "full_boundary_population"
+
+
+def _write_city(path: Path, limits=None, *, copies: int = 1) -> Path:
+    gpd.GeoDataFrame(
+        {
+            "osm_id": [str(index + 1) for index in range(copies)] + ["98", "99"],
+            "name": ["Louisville"] * copies + ["Louisville", "Lafayette"],
+            "boundary": ["administrative"] * copies + [None, "administrative"],
+            "admin_level": ["8"] * (copies + 2),
+        },
+        geometry=[limits or box(0.4, 0.4, 0.6, 0.6)] * copies + [box(0, 0, 1, 1), box(0, 0, 1, 1)],
+        crs="EPSG:4326",
+    ).to_file(path, layer="multipolygons", driver="GPKG")
+    return path
+
+
+def test_city_profile_keeps_only_residents_inside_the_city_limits(tmp_path: Path):
+    catalog, data_path, counties = _input_lake(tmp_path)
+    profile = load_profile("louisville")
+    profile = profile.model_copy(
+        update={"validation": profile.validation.model_copy(update={"require_single_rank_smoke": False})}
+    )
+    osm = _write_city(tmp_path / "osm.gpkg")
+    output = tmp_path / "city"
+
+    manifest = build_profile_population(catalog, data_path, counties, profile, output, osm_path=osm, batch_size=2)
+    resumed = build_profile_population(catalog, data_path, counties, profile, output, osm_path=osm, batch_size=2)
+
+    # People 1 and 5 share the only home point inside the city.
+    assert pl.read_parquet(output / "persons.parquet")["sp_id"].to_list() == [1, 5]
+    assert manifest["integrity"]["checks"]["incomplete_households"] == 0
+    assert "incomplete_households" in manifest["integrity"]["required_zero"]
+    assert manifest["geography"]["home_municipality"]["osm_id"] == "1"
+    assert resumed["resumed"] is True
+
+
+def test_city_profile_rejects_a_missing_extract_or_ambiguous_boundary(tmp_path: Path):
+    catalog, data_path, counties = _input_lake(tmp_path)
+    profile = load_profile("louisville")
+
+    with pytest.raises(ValueError, match="provide the OSM extract"):
+        build_profile_population(catalog, data_path, counties, profile, tmp_path / "city")
+    for name, copies, limits in (("twice", 2, None), ("elsewhere", 1, box(8, 8, 9, 9))):
+        osm = _write_city(tmp_path / f"{name}.gpkg", limits, copies=copies)
+        with pytest.raises(ValueError, match="Expected one OSM city boundary"):
+            build_profile_population(catalog, data_path, counties, profile, tmp_path / "city", osm_path=osm)
+
+
+def test_city_limits_need_whole_households_and_leave_other_fingerprints_unchanged():
+    assert "home_municipality" not in load_profile("example-1k").model_dump(mode="json")["geography"]
+    content = load_profile("louisville").model_dump(mode="json")
+    assert content["geography"]["home_municipality"] == "Louisville"
+
+    content["population"] = load_profile("example-1k").population.model_dump(mode="json")
+    with pytest.raises(ValueError, match="keeps households whole"):
+        ColoradoDatasetProfile.model_validate(content)
 
 
 def test_smoke_profile_rejects_source_without_sampleable_social_tie(tmp_path: Path):

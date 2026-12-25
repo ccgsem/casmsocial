@@ -69,12 +69,33 @@ def load_selected_counties(county_boundaries: Path, profile: ColoradoDatasetProf
     return selected.to_crs("EPSG:4326")
 
 
+def load_home_municipality(osm_path: Path, counties, profile: ColoradoDatasetProfile):
+    """Load the profile's city limits from the administrative boundaries in the OSM extract."""
+    import pyogrio
+
+    name = profile.geography.home_municipality
+    quoted = str(name).replace("'", "''")
+    boundaries = pyogrio.read_dataframe(
+        osm_path,
+        layer="multipolygons",
+        where=f"boundary = 'administrative' AND admin_level = '8' AND name = '{quoted}'",
+        bbox=tuple(float(value) for value in counties.total_bounds),
+    ).to_crs("EPSG:4326")
+    boundaries = boundaries[boundaries.geometry.representative_point().within(counties.union_all())]
+    if len(boundaries) != 1:
+        raise ValueError(
+            f"Expected one OSM city boundary named {name!r} in the profile counties, found {len(boundaries)}"
+        )
+    return boundaries
+
+
 def write_home_assignments(
     connection: duckdb.DuckDBPyConnection,
     county_boundaries: Path,
     profile: ColoradoDatasetProfile,
     destination: Path,
     *,
+    osm_path: Path | None = None,
     batch_size: int = 250_000,
 ) -> dict[str, object]:
     """Spatially assign statewide home points to selected profile CBSAs in batches."""
@@ -82,6 +103,11 @@ def write_home_assignments(
         raise ValueError("batch_size must be positive")
     gpd = _load_geopandas()
     counties = load_selected_counties(county_boundaries, profile)
+    municipality = None
+    if profile.geography.home_municipality is not None:
+        if osm_path is None:
+            raise ValueError("Profiles with a home_municipality require the OSM extract")
+        municipality = load_home_municipality(osm_path, counties, profile)
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_suffix(f"{destination.suffix}.part")
     writer = None
@@ -107,6 +133,8 @@ def write_home_assignments(
             )
             assigned = gpd.sjoin(points, counties, how="inner", predicate="within")
             assigned = assigned.drop_duplicates("sp_id")
+            if municipality is not None:
+                assigned = assigned[assigned.within(municipality.geometry.iloc[0])]
             output = pl.DataFrame(
                 {
                     "person_id": assigned["sp_id"].tolist(),
@@ -135,11 +163,18 @@ def write_home_assignments(
         row[0]: row[1]
         for row in pl.read_parquet(destination).group_by("home_cbsa_code").len().sort("home_cbsa_code").iter_rows()
     }
-    return {
+    report: dict[str, object] = {
         "statewide_persons_scanned": scanned,
         "selected_boundary_persons": selected_rows,
         "persons_by_cbsa": counts,
     }
+    if municipality is not None:
+        report["home_municipality"] = {
+            "name": profile.geography.home_municipality,
+            "osm_id": str(municipality["osm_id"].iloc[0]),
+            "source": "OpenStreetMap administrative boundary, ODbL 1.0",
+        }
+    return report
 
 
 def _create_selected_people(
@@ -304,6 +339,14 @@ def build_profile_tables(
             "WHERE a.sp_id IS NULL OR b.sp_id IS NULL"
         ).fetchone()[0],
     }
+    required_zero = ["persons_without_household", "households_without_home_place", "social_ties_without_endpoints"]
+    if profile.geography.home_municipality is not None:
+        checks["incomplete_households"] = connection.execute(
+            f"SELECT count(DISTINCT source.sp_hh_id) FROM persons source JOIN read_parquet('{_sql_path(paths['hh'])}') "
+            f"household ON source.sp_hh_id = household.sp_id ANTI JOIN read_parquet('{_sql_path(paths['persons'])}') "
+            "selected ON source.sp_id = selected.sp_id"
+        ).fetchone()[0]
+        required_zero.append("incomplete_households")
     required_cbsas = set(profile.geography.home_cbsa_codes)
     if profile.validation.require_all_cbsas_represented and set(persons_by_cbsa) != required_cbsas:
         raise ValueError(f"Profile output does not represent every required CBSA: {persons_by_cbsa}")
@@ -311,10 +354,7 @@ def build_profile_tables(
         raise ValueError(f"Profile output has {counts['persons']} persons, expected {profile.population.person_limit}")
     if profile.validation.require_single_rank_smoke and counts["social_networks"] == 0:
         raise ValueError("Profile runtime smoke requires at least one endpoint-complete sampled social tie")
-    if any(
-        checks[name]
-        for name in ("persons_without_household", "households_without_home_place", "social_ties_without_endpoints")
-    ):
+    if any(checks[name] for name in required_zero):
         raise ValueError(f"Profile population integrity failed: {checks}")
     return {
         "sampling": sampling,
@@ -322,11 +362,7 @@ def build_profile_tables(
         "persons_by_cbsa": persons_by_cbsa,
         "integrity": {
             "status": "passed",
-            "required_zero": [
-                "persons_without_household",
-                "households_without_home_place",
-                "social_ties_without_endpoints",
-            ],
+            "required_zero": required_zero,
             "checks": checks,
         },
         "tables": {
@@ -342,9 +378,13 @@ def build_profile_tables(
 
 
 def _input_fingerprint(
-    catalog: Path, catalog_manifest: Path, county_boundaries: Path, profile: ColoradoDatasetProfile
+    catalog: Path,
+    catalog_manifest: Path,
+    county_boundaries: Path,
+    profile: ColoradoDatasetProfile,
+    osm_path: Path | None,
 ) -> dict[str, object]:
-    return {
+    fingerprint: dict[str, object] = {
         "population_contract_version": POPULATION_CONTRACT_VERSION,
         "catalog": str(catalog),
         "catalog_sha256": sha256_file(catalog),
@@ -353,6 +393,9 @@ def _input_fingerprint(
         "county_boundaries_sha256": sha256_file(county_boundaries),
         "profile": profile.model_dump(mode="json"),
     }
+    if osm_path is not None:
+        fingerprint["osm_sha256"] = sha256_file(osm_path)
+    return fingerprint
 
 
 def _resumable_output(output_dir: Path, fingerprint: dict[str, object]) -> dict[str, object] | None:
@@ -380,6 +423,7 @@ def build_profile_population(
     profile: ColoradoDatasetProfile,
     output_dir: Path,
     *,
+    osm_path: Path | None = None,
     batch_size: int = 250_000,
     allow_planned: bool = False,
     overwrite: bool = False,
@@ -403,7 +447,11 @@ def build_profile_population(
             f"Profile {profile.profile_id} is planned; pass --allow-planned to build exploratory geography"
         )
 
-    fingerprint = _input_fingerprint(catalog, catalog_manifest, county_boundaries, profile)
+    if profile.geography.home_municipality is None:
+        osm_path = None
+    elif osm_path is None:
+        raise ValueError(f"Profile {profile.profile_id} takes its city limits from OSM; provide the OSM extract")
+    fingerprint = _input_fingerprint(catalog, catalog_manifest, county_boundaries, profile, osm_path)
     if resumed := _resumable_output(output_dir, fingerprint):
         return resumed
     if output_dir.exists() and not overwrite:
@@ -426,6 +474,7 @@ def build_profile_population(
             county_boundaries,
             profile,
             assignment_path,
+            osm_path=osm_path,
             batch_size=batch_size,
         )
         product = build_profile_tables(connection, assignment_path, profile, staging)

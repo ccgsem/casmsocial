@@ -6,7 +6,7 @@ from importlib.resources import files
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer, model_validator
 
 
 class ContractModel(BaseModel):
@@ -19,6 +19,15 @@ class Geography(ContractModel):
     boundary_id: str
     state: Literal["CO"]
     home_cbsa_codes: list[str]
+    home_municipality: str | None = None
+
+    @model_serializer(mode="wrap")
+    def omit_unset_municipality(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
+        """Keep the build fingerprint of every profile that selects whole CBSAs."""
+        content = handler(self)
+        if self.home_municipality is None:
+            content.pop("home_municipality", None)
+        return content
 
 
 class Population(ContractModel):
@@ -113,6 +122,8 @@ class ColoradoDatasetProfile(ContractModel):
                 raise ValueError("stratified samples require person_limit and strata")
         elif self.population.person_limit is not None:
             raise ValueError("full population profiles cannot set person_limit")
+        if self.geography.home_municipality is not None and self.population.mode != "full_boundary_population":
+            raise ValueError("home_municipality requires full_boundary_population, which keeps households whole")
         if self.release_status == "supported" and self.routing.destination_capacity_multiplier is None:
             raise ValueError("supported profiles require an accepted capacity multiplier")
         if self.release_status == "planned" and not self.release_blockers:
