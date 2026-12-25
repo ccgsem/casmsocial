@@ -102,8 +102,17 @@ work. Informal and home-based care may be missing from the listing, so the numbe
 of children in care is probably too low. Wherever the children of a daycare
 changed, its ties are rebuilt in the form the source uses: a ring on which each
 child knows four others, plus a 0.3 chance of an extra tie for each ring tie. The
-manifest reports the outcome under `daycare_places`. School assignments are not
-limited this way and can exceed listed enrollment.
+manifest reports the outcome under `daycare_places`.
+
+Schools have the same problem, but every child aged 5 to 17 attends one and there
+are 12% more children than listed places. All schools therefore start with 1.12
+times their enrollment. Children over that limit move to the closest school with
+room that takes their age, up to 10 km from home or as far as their source school.
+Those who find none may use a school whose ages start or end one year off, because
+the source sends ages 12 to 14 to middle schools only. The limit then rises for
+all schools in steps of 0.1 until everyone has a school. A few small schools with
+no alternative nearby stay far above their enrollment. School ties are rebuilt
+like daycare ties, and the manifest reports the outcome under `school_places`.
 
 Tables built under an earlier `tables_contract_version` are not reused. Rebuild
 them with `build-all --overwrite`.

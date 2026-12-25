@@ -20,7 +20,8 @@ import duckdb
 import polars as pl
 import pyarrow.parquet as pq
 
-from casmsocial.datasets.colorado_front_range.daycare_places import assign_daycare_places, daycare_ties
+from casmsocial.datasets.colorado_front_range.daycare_places import assign_daycare_places, site_ties
+from casmsocial.datasets.colorado_front_range.school_places import assign_school_places
 from casmsocial.datasets.colorado_front_range.sources import sha256_file
 
 TABLE_NAMES = ("places", "hh", "persons", "social_networks")
@@ -28,9 +29,10 @@ PERSON_COLUMNS = ["id", "age", "gender", "assigned", "hhold", "htype", "wp", "ur
 WORKPLACE_COLUMNS = ["wp", "long", "lat"]
 EDUCATION_ID_COLUMN = "eduID"
 ENROLLMENT_COLUMN = "ENROLLMENT"
+SCHOOL_AGE_COLUMNS = {"s_age": "youngest", "e_age": "oldest"}
 NETWORK_KINDS = ("household", "daycare", "school", "work")
 # Raise this whenever the content of the tables changes for unchanged source archives.
-TABLES_CONTRACT_VERSION = 3
+TABLES_CONTRACT_VERSION = 4
 
 
 def scoped_id(source_state: str, entity_kind: str, source_id: object) -> int:
@@ -218,70 +220,84 @@ def education_rows(source_state: str, frame, place_type: str) -> pl.DataFrame:
     )
 
 
-def daycare_sites(source_state: str, frames: Iterable) -> pl.DataFrame:
-    """Return the ID, location, and listed enrollment of every daycare."""
+def enrollment_sites(source_state: str, frames: Iterable, place_type: str) -> pl.DataFrame:
+    """Return the ID, location, and listed enrollment of every daycare or school, and a school's ages."""
+    numbers = {ENROLLMENT_COLUMN: "enrollment", **(SCHOOL_AGE_COLUMNS if place_type == "School" else {})}
     sites = []
     for frame in frames:
-        if ENROLLMENT_COLUMN not in frame.columns:
-            raise ValueError(f"Daycare source is missing {ENROLLMENT_COLUMN}")
-        enrollment = pl.DataFrame({
+        if missing := set(numbers) - set(frame.columns):
+            raise ValueError(f"{place_type} source is missing columns: {', '.join(sorted(missing))}")
+        listed = pl.DataFrame({
             "sp_id": [scoped_id(source_state, "workplace", value) for value in frame[EDUCATION_ID_COLUMN]],
-            "enrollment": pl.Series(list(frame[ENROLLMENT_COLUMN]), strict=False).cast(pl.Int64),
+            **{name: pl.Series(list(frame[column]), strict=False).cast(pl.Int64) for column, name in numbers.items()},
         })
-        sites.append(education_rows(source_state, frame, "Daycare").join(enrollment, on="sp_id"))
-    return pl.concat(sites).select("sp_id", "longitude", "latitude", "enrollment").unique("sp_id")
+        sites.append(education_rows(source_state, frame, place_type).join(listed, on="sp_id"))
+    return pl.concat(sites).select("sp_id", "longitude", "latitude", *numbers.values()).unique("sp_id")
 
 
-def _limit_daycares(persons: Path, sites: pl.DataFrame) -> tuple[pl.DataFrame, dict[str, object]]:
-    """Rewrite the daycare assignments in ``persons`` to respect enrollment.
+def _limit_enrollment(
+    persons: Path, daycares: pl.DataFrame, schools: pl.DataFrame
+) -> tuple[dict[str, pl.DataFrame], dict[str, dict[str, object]]]:
+    """Rewrite the daycare and school assignments in ``persons`` to respect enrollment.
 
-    Returns the children's old and new daycares, and a report.
+    Returns the children's old and new places, and a report, for each network kind.
     """
-    children = (
-        pl
-        .scan_parquet(persons)
-        .filter(pl.col("activity_assignment_kind") == "daycare")
-        .select("sp_id", "sp_hh_id", "sp_work_id", "home_longitude", "home_latitude")
-        .collect()
-    )
-    assignments, report = assign_daycare_places(children, sites)
-    is_child = pl.col("activity_assignment_kind") == "daycare"
-    has_place = pl.col("daycare_id").is_not_null()
-    temporary = persons.with_suffix(f"{persons.suffix}.part")
-    (
-        pl
-        .read_parquet(persons)
-        .join(assignments, on="sp_id", how="left", maintain_order="left")
-        .with_columns(
-            pl.when(is_child).then("daycare_id").otherwise("sp_work_id").alias("sp_work_id"),
-            pl.when(~is_child | has_place).then("activity_assignment_kind").alias("activity_assignment_kind"),
+    people = pl.read_parquet(persons)
+    changes, reports = {}, {}
+    for kind, sites, assign in (
+        ("daycare", daycares, assign_daycare_places),
+        ("school", schools, assign_school_places),
+    ):
+        is_child = pl.col("activity_assignment_kind") == kind
+        children = people.filter(is_child)
+        assignments, reports[kind] = assign(children, sites)
+        changes[kind] = children.select("sp_id", "sp_work_id").join(assignments, on="sp_id")
+        people = (
+            people
+            .join(assignments, on="sp_id", how="left", maintain_order="left")
+            .with_columns(
+                pl.when(is_child).then("place_id").otherwise("sp_work_id").alias("sp_work_id"),
+                pl
+                .when(~is_child | pl.col("place_id").is_not_null())
+                .then("activity_assignment_kind")
+                .alias("activity_assignment_kind"),
+            )
+            .drop("place_id")
         )
-        .drop("daycare_id")
-        .write_parquet(temporary, compression="zstd")
-    )
+    temporary = persons.with_suffix(f"{persons.suffix}.part")
+    people.write_parquet(temporary, compression="zstd")
     temporary.replace(persons)
-    return children.select("sp_id", "sp_work_id").join(assignments, on="sp_id"), report
+    return changes, reports
 
 
-def _rebuild_daycare_ties(social_networks: Path, state: str, daycares: pl.DataFrame) -> dict[str, int]:
-    """Replace the ties of every daycare whose children changed, and count the daycare ties."""
-    moved = daycares.filter(~pl.col("sp_work_id").eq_missing(pl.col("daycare_id")))
-    changed = pl.concat([moved["sp_work_id"], moved["daycare_id"]]).drop_nulls().unique()
-    at_changed_site = pl.col("daycare_id").is_in(changed.implode())
-    affected = daycares.filter(pl.col("daycare_id").is_null() | at_changed_site)
-    rebuilt = daycare_ties(affected.select("sp_id", "daycare_id"), state)
+def _rebuild_ties(social_networks: Path, state: str, changes: dict[str, pl.DataFrame]) -> dict[str, dict[str, int]]:
+    """Replace the ties of every daycare and school whose children changed, and count its ties."""
     ties = pl.read_parquet(social_networks)
-    is_daycare = pl.col("network_kind") == "daycare"
-    people = affected["sp_id"].implode()
-    kept = ties.filter(~is_daycare | ~(pl.col("person_id_a").is_in(people) | pl.col("person_id_b").is_in(people)))
+    reports = {}
+    for kind, children in changes.items():
+        moved = children.filter(~pl.col("sp_work_id").eq_missing(pl.col("place_id")))
+        changed = pl.concat([moved["sp_work_id"], moved["place_id"]]).drop_nulls().unique()
+        affected = children.filter(pl.col("place_id").is_null() | pl.col("place_id").is_in(changed.implode()))
+        rebuilt = site_ties(affected.select("sp_id", "place_id"), kind, state)
+        is_kind = pl.col("network_kind") == kind
+        affected_people = affected["sp_id"].implode()
+        source_ties = ties.filter(is_kind).height
+        ties = pl.concat([
+            ties.filter(
+                ~is_kind
+                | ~(pl.col("person_id_a").is_in(affected_people) | pl.col("person_id_b").is_in(affected_people))
+            ),
+            rebuilt.select(ties.columns),
+        ])
+        reports[kind] = {
+            "source_ties": source_ties,
+            "ties": ties.filter(is_kind).height,
+            "sites_with_rebuilt_ties": len(changed),
+        }
     temporary = social_networks.with_suffix(f"{social_networks.suffix}.part")
-    pl.concat([kept, rebuilt.select(kept.columns)]).write_parquet(temporary, compression="zstd")
+    ties.write_parquet(temporary, compression="zstd")
     temporary.replace(social_networks)
-    return {
-        "source_ties": ties.filter(is_daycare).height,
-        "ties": kept.filter(is_daycare).height + rebuilt.height,
-        "sites_with_rebuilt_ties": len(changed),
-    }
+    return reports
 
 
 def _network_pairs(source, network_kind: str) -> Iterator[tuple[str, str]]:
@@ -469,16 +485,20 @@ def build_state_tables(
                 destination,
             )
             education_paths.append(destination)
-        sites = daycare_sites(
-            state,
-            _iter_geopackage(
-                temporary_root / "daycare.gpkg",
-                [EDUCATION_ID_COLUMN, ENROLLMENT_COLUMN],
-                batch_size,
-                read_geometry=True,
-            ),
+        daycares, schools = (
+            enrollment_sites(
+                state,
+                _iter_geopackage(
+                    temporary_root / f"{place_type.lower()}.gpkg",
+                    [EDUCATION_ID_COLUMN, ENROLLMENT_COLUMN, *age_columns],
+                    batch_size,
+                    read_geometry=True,
+                ),
+                place_type,
+            )
+            for place_type, age_columns in (("Daycare", ()), ("School", SCHOOL_AGE_COLUMNS))
         )
-        daycares, daycare_report = _limit_daycares(person_path, sites)
+        changes, enrollment_reports = _limit_enrollment(person_path, daycares, schools)
 
         connection = duckdb.connect()
         try:
@@ -504,10 +524,11 @@ def build_state_tables(
             connection.close()
 
     social = _write_social_networks(archive, state, person_path, state_dir / "social_networks.parquet")
-    daycare_ties_report = _rebuild_daycare_ties(state_dir / "social_networks.parquet", state, daycares)
+    tie_reports = _rebuild_ties(state_dir / "social_networks.parquet", state, changes)
     rows_by_kind = dict(social["rows_by_network_kind"])
-    if daycare_ties_report["ties"] or "daycare" in rows_by_kind:
-        rows_by_kind["daycare"] = daycare_ties_report["ties"]
+    for kind, report in tie_reports.items():
+        if report["ties"] or kind in rows_by_kind:
+            rows_by_kind[kind] = report["ties"]
     outputs = {name: state_dir / f"{name}.parquet" for name in TABLE_NAMES}
     output_population_rows = pl.scan_parquet(person_path).select(pl.len()).collect().item()
     manifest: dict[str, object] = {
@@ -536,7 +557,8 @@ def build_state_tables(
             "activity_assignment_column": "sp_work_id",
             "activity_assignment_type_column": "activity_assignment_kind",
         },
-        "daycare_places": {**daycare_report, **daycare_ties_report},
+        "daycare_places": {**enrollment_reports["daycare"], **tie_reports["daycare"]},
+        "school_places": {**enrollment_reports["school"], **tie_reports["school"]},
         "social_networks": {
             "cross_state_ties": False,
             "semantics": "state-archive-local person-person potential ties only",
