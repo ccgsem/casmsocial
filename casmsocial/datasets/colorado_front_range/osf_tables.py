@@ -20,15 +20,17 @@ import duckdb
 import polars as pl
 import pyarrow.parquet as pq
 
+from casmsocial.datasets.colorado_front_range.daycare_places import assign_daycare_places, daycare_ties
 from casmsocial.datasets.colorado_front_range.sources import sha256_file
 
 TABLE_NAMES = ("places", "hh", "persons", "social_networks")
 PERSON_COLUMNS = ["id", "age", "gender", "assigned", "hhold", "htype", "wp", "urban", "long", "lat"]
 WORKPLACE_COLUMNS = ["wp", "long", "lat"]
 EDUCATION_ID_COLUMN = "eduID"
+ENROLLMENT_COLUMN = "ENROLLMENT"
 NETWORK_KINDS = ("household", "daycare", "school", "work")
 # Raise this whenever the content of the tables changes for unchanged source archives.
-TABLES_CONTRACT_VERSION = 2
+TABLES_CONTRACT_VERSION = 3
 
 
 def scoped_id(source_state: str, entity_kind: str, source_id: object) -> int:
@@ -216,6 +218,72 @@ def education_rows(source_state: str, frame, place_type: str) -> pl.DataFrame:
     )
 
 
+def daycare_sites(source_state: str, frames: Iterable) -> pl.DataFrame:
+    """Return the ID, location, and listed enrollment of every daycare."""
+    sites = []
+    for frame in frames:
+        if ENROLLMENT_COLUMN not in frame.columns:
+            raise ValueError(f"Daycare source is missing {ENROLLMENT_COLUMN}")
+        enrollment = pl.DataFrame({
+            "sp_id": [scoped_id(source_state, "workplace", value) for value in frame[EDUCATION_ID_COLUMN]],
+            "enrollment": pl.Series(list(frame[ENROLLMENT_COLUMN]), strict=False).cast(pl.Int64),
+        })
+        sites.append(education_rows(source_state, frame, "Daycare").join(enrollment, on="sp_id"))
+    return pl.concat(sites).select("sp_id", "longitude", "latitude", "enrollment").unique("sp_id")
+
+
+def _limit_daycares(persons: Path, sites: pl.DataFrame) -> tuple[pl.DataFrame, dict[str, object]]:
+    """Rewrite the daycare assignments in ``persons`` to respect enrollment.
+
+    Returns the children's old and new daycares, and a report.
+    """
+    children = (
+        pl
+        .scan_parquet(persons)
+        .filter(pl.col("activity_assignment_kind") == "daycare")
+        .select("sp_id", "sp_hh_id", "sp_work_id", "home_longitude", "home_latitude")
+        .collect()
+    )
+    assignments, report = assign_daycare_places(children, sites)
+    is_child = pl.col("activity_assignment_kind") == "daycare"
+    has_place = pl.col("daycare_id").is_not_null()
+    temporary = persons.with_suffix(f"{persons.suffix}.part")
+    (
+        pl
+        .read_parquet(persons)
+        .join(assignments, on="sp_id", how="left", maintain_order="left")
+        .with_columns(
+            pl.when(is_child).then("daycare_id").otherwise("sp_work_id").alias("sp_work_id"),
+            pl.when(~is_child | has_place).then("activity_assignment_kind").alias("activity_assignment_kind"),
+        )
+        .drop("daycare_id")
+        .write_parquet(temporary, compression="zstd")
+    )
+    temporary.replace(persons)
+    return children.select("sp_id", "sp_work_id").join(assignments, on="sp_id"), report
+
+
+def _rebuild_daycare_ties(social_networks: Path, state: str, daycares: pl.DataFrame) -> dict[str, int]:
+    """Replace the ties of every daycare whose children changed, and count the daycare ties."""
+    moved = daycares.filter(~pl.col("sp_work_id").eq_missing(pl.col("daycare_id")))
+    changed = pl.concat([moved["sp_work_id"], moved["daycare_id"]]).drop_nulls().unique()
+    at_changed_site = pl.col("daycare_id").is_in(changed.implode())
+    affected = daycares.filter(pl.col("daycare_id").is_null() | at_changed_site)
+    rebuilt = daycare_ties(affected.select("sp_id", "daycare_id"), state)
+    ties = pl.read_parquet(social_networks)
+    is_daycare = pl.col("network_kind") == "daycare"
+    people = affected["sp_id"].implode()
+    kept = ties.filter(~is_daycare | ~(pl.col("person_id_a").is_in(people) | pl.col("person_id_b").is_in(people)))
+    temporary = social_networks.with_suffix(f"{social_networks.suffix}.part")
+    pl.concat([kept, rebuilt.select(kept.columns)]).write_parquet(temporary, compression="zstd")
+    temporary.replace(social_networks)
+    return {
+        "source_ties": ties.filter(is_daycare).height,
+        "ties": kept.filter(is_daycare).height + rebuilt.height,
+        "sites_with_rebuilt_ties": len(changed),
+    }
+
+
 def _network_pairs(source, network_kind: str) -> Iterator[tuple[str, str]]:
     if network_kind == "work":
         reader = csv.DictReader(source)
@@ -401,6 +469,16 @@ def build_state_tables(
                 destination,
             )
             education_paths.append(destination)
+        sites = daycare_sites(
+            state,
+            _iter_geopackage(
+                temporary_root / "daycare.gpkg",
+                [EDUCATION_ID_COLUMN, ENROLLMENT_COLUMN],
+                batch_size,
+                read_geometry=True,
+            ),
+        )
+        daycares, daycare_report = _limit_daycares(person_path, sites)
 
         connection = duckdb.connect()
         try:
@@ -426,6 +504,10 @@ def build_state_tables(
             connection.close()
 
     social = _write_social_networks(archive, state, person_path, state_dir / "social_networks.parquet")
+    daycare_ties_report = _rebuild_daycare_ties(state_dir / "social_networks.parquet", state, daycares)
+    rows_by_kind = dict(social["rows_by_network_kind"])
+    if daycare_ties_report["ties"] or "daycare" in rows_by_kind:
+        rows_by_kind["daycare"] = daycare_ties_report["ties"]
     outputs = {name: state_dir / f"{name}.parquet" for name in TABLE_NAMES}
     output_population_rows = pl.scan_parquet(person_path).select(pl.len()).collect().item()
     manifest: dict[str, object] = {
@@ -454,17 +536,18 @@ def build_state_tables(
             "activity_assignment_column": "sp_work_id",
             "activity_assignment_type_column": "activity_assignment_kind",
         },
+        "daycare_places": {**daycare_report, **daycare_ties_report},
         "social_networks": {
             "cross_state_ties": False,
             "semantics": "state-archive-local person-person potential ties only",
-            "rows_by_network_kind": social["rows_by_network_kind"],
+            "rows_by_network_kind": rows_by_kind,
             "duplicate_source_rows": social["duplicate_source_rows"],
             "excluded_unresolved_endpoint_rows": social["excluded_unresolved_endpoint_rows"],
         },
         "tables": {
             name: {
                 "path": str(path),
-                "rows": social["rows"]
+                "rows": sum(rows_by_kind.values())
                 if name == "social_networks"
                 else pl.scan_parquet(path).select(pl.len()).collect().item(),
                 "sha256": sha256_file(path),
