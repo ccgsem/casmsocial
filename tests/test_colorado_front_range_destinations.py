@@ -16,6 +16,8 @@ from casmsocial.datasets.colorado_front_range.destination_supply import (
     MINIMUM_LOCAL_VENUES,
     _assign_destinations,
     _category,
+    _measure_buildings,
+    _nominal_capacity,
     extract_profile_osm_pois,
 )
 from casmsocial.datasets.colorado_front_range.sources import sha256_file
@@ -244,7 +246,7 @@ def test_build_destinations_assigns_administrative_cbsas_and_event_places(tmp_pa
 
     assert manifest["status"] == "passed"
     assert manifest["assignment"]["acceptance"]["status"] == "passed"
-    assert manifest["assignment"]["policy"] == "event_level_deterministic_nearest_venue_cells"
+    assert manifest["assignment"]["policy"] == "event_level_deterministic_nearest_venue_cells_by_size"
     assert manifest["routing_status"] == "ready_for_step_10_routing"
     assert manifest["governance"]["distribution_policy"] == "local_build_only"
     assert manifest["governance"]["redistribution_authorized"] is False
@@ -311,7 +313,7 @@ def _visit_assignment(root: Path, ties: list[tuple[int, int]], host_away: tuple[
         "longitude": [-105.01] * 7,
         "cbsa_code": ["14540"] * 7,
         "supply_source": ["synthetic_home"] * 6 + ["openstreetmap_scenario_capacity"],
-    }).write_parquet(root / "supply.parquet")
+    }).with_columns(pl.lit(50).alias("base_capacity")).write_parquet(root / "supply.parquet")
     rows = []
     for person, home in zip(people, homes, strict=True):
         middle = "visit" if person == 1 else "social" if person in host_away else "home"
@@ -383,6 +385,9 @@ def _write_osm_outlines(path: Path) -> None:
             {"amenity": "bank"},
         )):
             outline(x + index * 0.01, 0.5, 0.001, tags)
+    # A plain building with a cafe drawn inside it, about 1,200 by 1,100 metres and 11 by 11 metres.
+    outline(-105.7, 0.2, 0.01, {"building": "yes"})
+    outline(-105.698, 0.202, 0.0001, {"amenity": "cafe"})
     outline(-105.7, 0.6, 0.001, {"leisure": "swimming_pool"})
     outline(-105.7, 0.7, 0.001, {"leisure": "swimming_pool", "access": "private"})
     outline(-105.7, 0.8, 0.00005, {"leisure": "swimming_pool"})  # about 30 square metres
@@ -406,16 +411,22 @@ def test_places_drawn_as_outlines_join_the_supply(tmp_path: Path):
     )
     pois = pl.read_parquet(tmp_path / "pois.parquet")
 
-    # Six places in each of four CBSAs and one public pool; the private and tiny pools are out.
+    # Six places in each of four CBSAs, a cafe, and a public pool; the private and tiny pools are out.
     assert pois.group_by("poi_category").len().sort("poi_category").rows() == [
         ("errand", 4),
         ("healthcare", 4),
-        ("meal", 4),
+        ("meal", 5),
         ("recreation", 5),
         ("shopping", 4),
         ("social", 4),
     ]
-    assert pois["source_id"].sort().to_list() == sorted(f"osm:way:{way}" for way in range(1, 26))
+    assert pois["source_id"].sort().to_list() == sorted(f"osm:way:{way}" for way in (*range(1, 25), 26, 27))
+    # Churches are buildings of about 12,300 square metres; the cafe is a 123 square metre unit.
+    sizes = {row["source_id"]: (row["size_source"], row["base_capacity"]) for row in pois.iter_rows(named=True)}
+    assert sizes["osm:way:5"] == ("own_building", 2000)  # the upper limit
+    assert sizes["osm:way:26"] == ("inside_building", pytest.approx(20, abs=1))
+    assert sizes["osm:way:27"] == ("outdoor", 125)
+    assert sizes["osm:way:1"] == ("unknown", 75)
     assert report["excluded_features"] == 2
 
 
@@ -442,6 +453,7 @@ def test_venue_search_widens_until_there_is_a_choice(tmp_path: Path):
         "longitude": [-105.01] * (near + 3),
         "cbsa_code": ["14540"] * (near + 3),
         "supply_source": ["synthetic_home"] + ["openstreetmap_scenario_capacity"] * (near + 2),
+        "base_capacity": [1] + [50] * (near + 2),
     }).write_parquet(tmp_path / "supply.parquet")
     pl.DataFrame({
         "person_id": range(1, people + 1),
@@ -460,3 +472,80 @@ def test_venue_search_widens_until_there_is_a_choice(tmp_path: Path):
 
     assert set(chosen["place_id"]) == set(range(-1, -MINIMUM_LOCAL_VENUES - 1, -1))
     assert chosen["count"].max() < people / 4
+
+
+def test_venues_are_measured_by_the_building_they_occupy():
+    def square(x: float, size: float):
+        return box(x, 0, x + size, size)
+
+    buildings = gpd.GeoDataFrame(
+        geometry=[square(0, 40), square(100, 30), square(210, 20), square(240, 10), square(400, 50)], crs="EPSG:26913"
+    )
+    rows = [
+        ("own_building", square(0, 40), True, False, 1600.0),
+        ("inside_building", Point(110, 10), False, False, 450.0),  # two shops share 900 square metres
+        ("inside_building", Point(120, 20), False, False, 450.0),
+        ("buildings_on_grounds", square(200, 100), False, False, 500.0),  # a campus with two buildings
+        ("inside_building", box(405, 5, 415, 15), False, False, 100.0),  # a unit drawn inside a mall
+        ("outdoor", square(600, 80), False, True, None),
+        ("unknown", Point(900, 0), False, False, None),
+    ]
+    venues = gpd.GeoDataFrame(
+        {"is_building": [row[2] for row in rows], "is_outdoor": [row[3] for row in rows]},
+        geometry=[row[1] for row in rows],
+        crs="EPSG:26913",
+    )
+
+    area, source = _measure_buildings(venues, buildings)
+
+    assert source.tolist() == [row[0] for row in rows]
+    assert [None if value != value else value for value in area] == [row[4] for row in rows]
+
+
+def test_capacity_follows_building_size_within_bounds():
+    assert _nominal_capacity("social", 1200.0) == 240
+    assert _nominal_capacity("social", None) == 180
+    assert _nominal_capacity("meal", 5.0) == 10
+    assert _nominal_capacity("shopping", 500_000.0) == 2000
+
+
+def test_larger_venues_draw_more_people(tmp_path: Path):
+    people = 4000
+    pl.DataFrame({
+        "sp_id": range(1, people + 1),
+        "sp_hh_id": [1] * people,
+        "home_cbsa_code": ["14540"] * people,
+        "home_latitude": [40.01] * people,
+        "home_longitude": [-105.01] * people,
+    }).write_parquet(tmp_path / "persons.parquet")
+    pl.DataFrame({"sp_id": [1], "sp_home_id": [101]}).write_parquet(tmp_path / "hh.parquet")
+    pl.DataFrame(schema={"person_id_a": pl.Int64, "person_id_b": pl.Int64}).write_parquet(
+        tmp_path / "social_networks.parquet"
+    )
+    capacity = {-1: 700, -2: 200, -3: 100}
+    pl.DataFrame({
+        "place_id": [101, *capacity],
+        "activity_kind": ["home"] + ["social"] * 3,
+        "latitude": [40.01] * 4,
+        "longitude": [-105.01] * 4,
+        "cbsa_code": ["14540"] * 4,
+        "supply_source": ["synthetic_home"] + ["openstreetmap_scenario_capacity"] * 3,
+        "base_capacity": [1, *capacity.values()],
+    }).write_parquet(tmp_path / "supply.parquet")
+    pl.DataFrame({
+        "person_id": range(1, people + 1),
+        "day_type": ["weekday"] * people,
+        "activity_sequence": [0] * people,
+        "activity_kind": ["social"] * people,
+        "start_minute": [0] * people,
+        "end_minute": [1440] * people,
+        "place_id": [101] * people,
+        "location_source": ["home_anchor"] * people,
+        "schedule_source": ["test"] * people,
+    }).write_parquet(tmp_path / "daily_activities.parquet")
+
+    _assign_destinations(tmp_path, tmp_path, tmp_path / "supply.parquet", tmp_path / "assigned.parquet")
+    chosen = dict(pl.read_parquet(tmp_path / "assigned.parquet")["place_id"].value_counts().iter_rows())
+
+    for place, size in capacity.items():
+        assert chosen[place] / people == pytest.approx(size / 1000, abs=0.03)

@@ -256,6 +256,18 @@ profiles keep few ties, so nearly all of their visits use the nearby household.
 Travel placeholders are removed and stationary timing remains contiguous so
 Step 10 can insert computed travel legs.
 
+Within that search, people choose venues in proportion to their nominal size, so a
+supermarket draws more of them than a corner shop. The size comes from the footprint
+of the building the venue occupies: its own outline, its share of a building it is
+inside, or the buildings on its grounds. The footprint is divided by a fixed area per
+person for each kind (5 m² for social venues, 6 for shops and places to eat, 8 for
+recreation, 15 for healthcare, 18 for errands) and kept between 10 and 2,000 people.
+These areas are assumptions, not fire-code limits or measurements. Social venues are
+mostly places of worship, so they are assumed to hold people more densely; a typical
+one of 900 m² holds 180. Storeys are ignored because few buildings list
+them. Parks, pitches, pools, and other outdoor places keep a fixed size, as do venues
+without a building outline. The manifest counts each case under `extraction.sizes`.
+
 OSM capacities are explicit scenario controls multiplied according to the
 selected profile. They are not observed building capacities or occupancy.
 Outputs remain local identifier-bearing OSM-derived simulation inputs and must
