@@ -122,6 +122,7 @@ Select a supported geographic and population profile from the statewide lake:
 ```bash
 casmsocial-data colorado build-population example-1k --data-dir data
 casmsocial-data colorado build-population example-10k --data-dir data
+casmsocial-data colorado build-population louisville --data-dir data
 casmsocial-data colorado build-population north-corridor-full --data-dir data
 ```
 
@@ -130,6 +131,15 @@ county/CBSA boundary. Sample profiles reserve their configured minimum in each
 CBSA, then fill remaining slots deterministically across CBSA, age-group, and
 activity-assignment strata. Full profiles retain every resident whose home is
 inside the selected CBSAs.
+
+A profile can name a `home_municipality` to keep only the residents of one city.
+The city limits come from the administrative boundary in the pinned OpenStreetMap
+extract, and the build fails if any household is incomplete. The `louisville`
+profile selects every household in Louisville. Use it for network studies: sample
+profiles pick individuals and lose nearly all ties. Ties to people outside the
+city are left out, which removes most work ties because most residents work
+elsewhere. Residents keep workplaces and schools outside the city, but the
+non-residents they would meet there are absent.
 
 Each output contains `places`, `hh`, `persons`, and endpoint-complete
 `social_networks` Parquet tables plus a manifest with input hashes, sampling

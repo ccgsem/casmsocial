@@ -245,6 +245,16 @@ def build_population(
             f"census-2023-counties is {county_status['status']}; fetch or record and verify it before building",
             param_hint="--data-dir",
         )
+    osm_path = None
+    if profile.geography.home_municipality is not None:
+        osm = get_source_artifact("osm-geofabrik-colorado")
+        osm_status = inspect_artifact(osm, data_dir)
+        if osm_status["status"] != "verified":
+            raise typer.BadParameter(
+                f"osm-geofabrik-colorado is {osm_status['status']}; fetch or record and verify it before building",
+                param_hint="--data-dir",
+            )
+        osm_path = artifact_path(data_dir, osm)
     destination = output_dir or data_dir / "local" / "colorado-front-range-populations" / profile_name
     try:
         manifest = build_profile_population(
@@ -253,6 +263,7 @@ def build_population(
             artifact_path(data_dir, counties),
             profile,
             destination,
+            osm_path=osm_path,
             batch_size=batch_size,
             allow_planned=allow_planned,
             overwrite=overwrite,
