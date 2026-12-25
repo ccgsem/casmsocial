@@ -178,7 +178,9 @@ Each episode is placed by its ATUS location code (`TEWHERE`) first and by its
 activity code second, so eating or working at home stays at home and lunch at the
 workplace stays at work. A stay at someone else's home (`TEWHERE` 3) is a `visit`,
 whatever the respondent did there. Worship, libraries, and other public social
-stays are `social`. ATUS does not collect a location for sleep and grooming;
+stays are `social`. Leisure at an unnamed place counts as `social` only for
+socializing and social events; films, museums, and shows are `recreation`, and
+relaxing is `other`. ATUS does not collect a location for sleep and grooming;
 those episodes stay where the respondent was until the next trip. Donors who spent
 the whole day away from home are left out.
 
@@ -216,9 +218,14 @@ do not meet the configured minimum supply for every discretionary activity kind
 in every selected CBSA. The default breadth gate is 20 places per kind and CBSA;
 the chosen value and observed coverage are recorded in the destination manifest.
 
+Places drawn as outlines are read as well as points, since most churches, parks,
+and large shops are outlines. Places tagged as private or for residents only, and
+gardens and pools under 200 m², are left out.
+
 Home and resolved work, school, and daycare anchors are combined with the OSM
 supply. Discretionary destinations are selected independently for every event,
-first from the person's home grid cell and then from the home CBSA. This
+from the venues in the person's home grid cell. Where fewer than 10 are available,
+the search widens one ring of cells at a time within the home CBSA. This
 event-level contract deliberately permits one person to visit multiple places
 for the same activity kind; person-level destination anchors are not created.
 A `visit` goes to another household, not to a public venue. The host is a person
@@ -276,6 +283,9 @@ a home is its number of residents. Visits are exported with the `social`
 activity identifier; `sp_act_id` points to a place of type `home`. Each person's
 `sp_hh_id` comes from the profile population, so a visit never changes a
 person's household.
+The accepted capacity can be many times a venue's nominal size, so the manifest
+also reports the peak occupancy for each place kind, and how many places exceed
+their nominal size, under `counts.venue_occupancy`.
 Peak capacity is evaluated independently for weekday and weekend because these
 are alternative daily plans, not simultaneous populations.
 Run it from the runtime directory with:

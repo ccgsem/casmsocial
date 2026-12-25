@@ -103,7 +103,7 @@ def _fingerprint(
     profile: ColoradoDatasetProfile,
 ) -> dict[str, object]:
     return {
-        "runtime_contract_version": 4,
+        "runtime_contract_version": 5,
         "profile_manifest_sha256": sha256_file(profile_dir / "manifest.json"),
         "destination_manifest_sha256": sha256_file(destination_dir / "manifest.json"),
         "profile": profile.model_dump(mode="json"),
@@ -302,6 +302,19 @@ def _combine_and_validate(
         )
         output = f"read_parquet('{_sql_path(destination)}')"
         supply = f"read_parquet('{_sql_path(supply_path)}')"
+        # The residents of a home are its capacity, so home stays and visits are left out.
+        connection.execute(
+            f"CREATE TEMP TABLE venue_peaks AS WITH stays AS (SELECT * FROM {output} "
+            "WHERE activity_kind NOT IN ('travel', 'home', 'visit')), "
+            "events AS (SELECT day_type, place_id, start_minute event_minute, 1 delta FROM stays UNION ALL "
+            "SELECT day_type, place_id, end_minute, -1 FROM stays), "
+            "minute_delta AS (SELECT day_type, place_id, event_minute, sum(delta) delta FROM events GROUP BY ALL), "
+            "occupancy AS (SELECT day_type, place_id, sum(delta) OVER (PARTITION BY day_type, place_id "
+            "ORDER BY event_minute) occupancy FROM minute_delta), "
+            "peaks AS (SELECT day_type, place_id, max(occupancy) peak FROM occupancy GROUP BY day_type, place_id) "
+            f"SELECT peaks.*, place.activity_kind, place.base_capacity, place.capacity FROM peaks JOIN {supply} place "
+            "USING (place_id)"
+        )
         checks = {
             "noncontiguous_transitions": connection.execute(
                 f"WITH rows AS (SELECT *, lead(start_minute) OVER (PARTITION BY person_id, day_type "
@@ -324,14 +337,7 @@ def _combine_and_validate(
                 f"SELECT count(*) FROM {output} WHERE activity_kind = 'travel' AND place_id IS NOT NULL"
             ).fetchone()[0],
             "capacity_exceedances": connection.execute(
-                f"WITH events AS (SELECT day_type, place_id, start_minute event_minute, 1 delta FROM {output} "
-                "WHERE activity_kind NOT IN ('travel', 'home', 'visit') UNION ALL SELECT day_type, place_id, end_minute, -1 FROM "
-                f"{output} WHERE activity_kind NOT IN ('travel', 'home', 'visit')), minute_delta AS (SELECT day_type, place_id, "
-                "event_minute, sum(delta) delta FROM events GROUP BY day_type, place_id, event_minute), occupancy AS "
-                "(SELECT day_type, place_id, sum(delta) OVER (PARTITION BY day_type, place_id ORDER BY event_minute) "
-                "occupancy FROM minute_delta), peaks AS (SELECT day_type, place_id, max(occupancy) peak FROM occupancy "
-                f"GROUP BY day_type, place_id) SELECT count(*) FROM peaks "
-                f"JOIN {supply} USING (place_id) WHERE peak > capacity"
+                "SELECT count(*) FROM venue_peaks WHERE peak > capacity"
             ).fetchone()[0],
         }
         limits = {
@@ -348,6 +354,14 @@ def _combine_and_validate(
             "travel_legs": connection.execute(
                 f"SELECT count(*) FROM {output} WHERE activity_kind = 'travel'"
             ).fetchone()[0],
+            # The accepted capacity can be many times the nominal size, so crowding is reported here.
+            "venue_occupancy": [
+                dict(zip(("day_type", "place_kind", "places_used", "peak", "peak_p99", "over_nominal_size"), row))
+                for row in connection.execute(
+                    "SELECT day_type, activity_kind, count(*), max(peak)::BIGINT, quantile_disc(peak, 0.99)::BIGINT, "
+                    "count(*) FILTER (WHERE peak > base_capacity) FROM venue_peaks GROUP BY ALL ORDER BY ALL"
+                ).fetchall()
+            ],
         }
     finally:
         connection.close()

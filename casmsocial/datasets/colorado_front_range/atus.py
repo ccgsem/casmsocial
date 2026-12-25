@@ -56,6 +56,12 @@ ACTIVITY_KIND_BY_TIER_1 = {
     14: "social",  # religious activities; places of worship are social destinations
     ATUS_TRAVEL_CODE: "travel",
 }
+# Leisure at a place the diary does not name. Only socializing (1201) and social events (1202)
+# need a social venue.
+LEISURE_KIND_BY_TIER_2 = {
+    3: "other",  # 1203 relaxing, television, games, reading
+    4: "recreation",  # 1204 performing arts, museums, films
+}
 HEALTHCARE_TIER_2_CODES = (4, 7)  # 0804 medical and care services, 0807 veterinary services
 # TEWHERE codes from the 2024 ATUS data dictionary. A place that names its own kind decides
 # where the person is, whatever they do there: a meal at work is at the workplace and
@@ -114,6 +120,10 @@ def _activity_kind() -> pl.Expr:
         .then(location.replace_strict(KIND_BY_LOCATION, default=None, return_dtype=pl.String))
         .when((activity == 8) & pl.col("atus_activity_tier_2").is_in(HEALTHCARE_TIER_2_CODES))
         .then(pl.lit("healthcare"))
+        .when((activity == 12) & pl.col("atus_activity_tier_2").is_in(list(LEISURE_KIND_BY_TIER_2)))
+        .then(
+            pl.col("atus_activity_tier_2").replace_strict(LEISURE_KIND_BY_TIER_2, default=None, return_dtype=pl.String)
+        )
         .otherwise(activity.replace_strict(ACTIVITY_KIND_BY_TIER_1, default="other", return_dtype=pl.String))
     )
 

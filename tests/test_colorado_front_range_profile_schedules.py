@@ -237,6 +237,11 @@ def _stage(tmp_path: Path, episodes: list[tuple[str, str, int, int, int]]) -> pl
         (11, 1, 1, "home"),  # eating at home
         (11, 1, 2, "work"),  # lunch at the workplace
         (12, 3, 1, "home"),  # television at home
+        (12, 1, 11, "social"),
+        (12, 2, 11, "social"),  # hosting or attending a social event
+        (12, 3, 11, "other"),  # relaxing at an unnamed place
+        (12, 4, 11, "recreation"),  # museum, film, or show
+        (12, 4, 1, "home"),
         (12, 1, 3, "visit"),
         (11, 1, 3, "visit"),  # dinner at a friend's home
         (14, 1, 5, "social"),  # place of worship
