@@ -123,7 +123,7 @@ DuckLake populated from them.
    ```
 2. **Automated inventory; final review required:** CI generates a reproducible
    CycloneDX inventory for Python dependencies, validates it against
-   `dependency_license_policy.yaml`, and publishes an SPDX inventory for the
+   `release/dependency_license_policy.yaml`, and publishes an SPDX inventory for the
    production image. The image inventory includes the native geospatial, MPI,
    and base-system packages. The releasing organization must review that full
    inventory for its intended binary and container distribution.
@@ -181,7 +181,7 @@ OCI scan-subject record, and one generic Python runtime record. There are no
 Cargo or untyped-package records.
 
 Syft leaves seven records without either a machine-readable concluded or
-declared license. `container_dependency_license_policy.yaml` classifies six by
+declared license. `release/container_dependency_license_policy.yaml` classifies six by
 exact package type, name, and version: annotated-types, DuckDB, Loguru, and
 markdown-it-py are MIT; Jinja2 is BSD-3-Clause; and the Python 3.12.16 runtime
 uses PSF-2.0 while retaining its complete incorporated-software license file.
@@ -189,7 +189,7 @@ Every override points to an authoritative upstream URL and one or more hashed
 files inside the image. Because Loguru's wheel declares only an MIT classifier,
 CASMSocial also retains the
 [tagged Loguru 0.7.3 license](https://github.com/Delgan/loguru/blob/0.7.3/LICENSE)
-as a packaged third-party asset. The seventh record is the SPDX document root
+in `release/licenses/`, which the image includes. The seventh record is the SPDX document root
 for the OCI archive being scanned, not an additional dependency.
 [Python's official documentation](https://docs.python.org/3.12/license.html)
 confirms the primary PSF License Version 2 and warns that incorporated

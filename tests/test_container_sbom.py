@@ -7,14 +7,7 @@ import yaml
 
 from scripts.verify_container_sbom import verify_container_sbom
 
-PRODUCTION_POLICY = (
-    Path(__file__).parents[1]
-    / "casmsocial"
-    / "datasets"
-    / "colorado_front_range"
-    / "assets"
-    / "container_dependency_license_policy.yaml"
-)
+PRODUCTION_POLICY = Path(__file__).parents[1] / "release" / "container_dependency_license_policy.yaml"
 
 
 def _write_evidence(root: Path, path: str, content: bytes = b"license") -> str:

@@ -1,12 +1,12 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
 import polars as pl
 import pytest
 
-from casmsocial.datasets.colorado_front_range.sources import sha256_file
 from scripts import create_colorado_front_range_fixture_ducklake as fixture
 
 
@@ -25,7 +25,7 @@ def _runtime_product(tmp_path: Path) -> Path:
     for name, columns in tables.items():
         path = export_dir / f"{name}.parquet"
         pl.DataFrame(columns).write_parquet(path)
-        outputs[f"casmsocial/{name}.parquet"] = {"sha256": sha256_file(path)}
+        outputs[f"casmsocial/{name}.parquet"] = {"sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
     (runtime_dir / "manifest.json").write_text(
         json.dumps({"status": "passed", "outputs": outputs}), encoding="utf-8"
     )

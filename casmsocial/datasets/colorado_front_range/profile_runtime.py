@@ -49,6 +49,7 @@ ANCHOR_COLUMNS = {
     "errand": "sp_errand_id",
     "other": "sp_other_id",
 }
+INPUT_FORMAT_VERSION = 1  # casmsocial/input_formats/synthetic_population_v1.yaml
 RUNTIME_TABLES = ("activities", "persons", "hh", "places", "social_networks")
 SCHEMA_NAME = "colorado_front_range"
 PARTITION_TABLE = "partitions.colorado_front_range_place_partitions"
@@ -581,6 +582,7 @@ def build_profile_runtime(
     }
     manifest: dict[str, object] = {
         "schema_version": 1,
+        "casmsocial_input_version": INPUT_FORMAT_VERSION,
         "status": "passed",
         "resumed": False,
         "profile_id": profile.profile_id,

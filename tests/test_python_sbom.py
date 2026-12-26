@@ -6,14 +6,7 @@ import yaml
 
 from scripts.verify_python_sbom import verify_python_sbom
 
-POLICY = (
-    Path(__file__).parents[1]
-    / "casmsocial"
-    / "datasets"
-    / "colorado_front_range"
-    / "assets"
-    / "dependency_license_policy.yaml"
-)
+POLICY = Path(__file__).parents[1] / "release" / "dependency_license_policy.yaml"
 
 
 def _write_policy(path: Path) -> Path:
