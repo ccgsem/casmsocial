@@ -59,6 +59,10 @@ for its compiler requirements. Continue to Step 3.
 
 ### 2. Windows with WSL2: install Ubuntu and the tools
 
+To run natively on Windows instead (no WSL or Docker), follow
+[docs/CASMSOCIAL_Native_Windows_Setup.md](docs/CASMSOCIAL_Native_Windows_Setup.md).
+It covers a single-rank install and a two-rank Microsoft MPI install.
+
 Use a Windows version supported by
 [Microsoft's WSL installation guide](https://learn.microsoft.com/en-us/windows/wsl/install).
 Open **PowerShell as administrator** from the Start menu and run:
