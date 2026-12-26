@@ -73,7 +73,7 @@ jobs:
             --output-file build/sbom/casmsocial-python.cdx.json
           uv run python scripts/verify_python_sbom.py \
             build/sbom/casmsocial-python.cdx.json \
-            --policy casmsocial/datasets/colorado_front_range/assets/dependency_license_policy.yaml
+            --policy release/dependency_license_policy.yaml
 
       - name: Verify migrated-code provenance coverage
         run: |
@@ -217,7 +217,7 @@ jobs:
             casmsocial:ci \
             python scripts/verify_container_sbom.py \
               /sbom/casmsocial-container.spdx.json \
-              --policy casmsocial/datasets/colorado_front_range/assets/container_dependency_license_policy.yaml \
+              --policy release/container_dependency_license_policy.yaml \
               --evidence-root / \
               --expect-status review_required
 

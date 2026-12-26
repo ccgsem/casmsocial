@@ -12,6 +12,7 @@ nav:
   - Codebase Relationships: codebase_relationships.md
   - Runner Transport Architecture: runner_transport_architecture.md
   - Runner Transport Validation: grpc_transport_validation.md
+  - Population Input Format: population_input_format.md
   - Public Release Review: public_release_review.md
   - MVP Operator Checklist: mvp_operator_checklist.md
   - Colorado Dataset Licensing: colorado_front_range_data_licensing.md

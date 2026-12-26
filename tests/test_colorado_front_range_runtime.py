@@ -6,6 +6,7 @@ import polars as pl
 from casmsocial.datasets.colorado_front_range import build_profile_runtime, load_profile
 from casmsocial.datasets.colorado_front_range.sources import sha256_file
 from casmsocial.ducklake_utils import get_ducklake_connection
+from tests.population_input_format import input_format_problems, load_input_format
 
 
 def _profile():
@@ -158,6 +159,11 @@ def test_build_runtime_routes_repairs_exports_catalogs_and_resumes(tmp_path: Pat
         "peak_p99": 2,
         "over_nominal_size": 0,
     }
+    input_format = load_input_format()
+    assert manifest["casmsocial_input_version"] == input_format["casmsocial_input_version"]
+    assert input_format_problems(output / "casmsocial") == []
+    activity_map = json.loads((output / "casmsocial" / "activity_id_map.json").read_text())
+    assert {int(key): value for key, value in activity_map.items()} == input_format["activity_ids"]
     exported = pl.read_parquet(output / "casmsocial" / "activities.parquet")
     assert exported.columns == [
         "sp_persons_id",

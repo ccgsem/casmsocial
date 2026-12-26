@@ -14,7 +14,8 @@ Runtime YAML configs identify DuckLake source tables with `places.table`,
 `social_networks.table`. The social-network input represents timeless potential
 ties, not fixed-hour contact events. See the
 [social-network input contract](social_networks.md) for its schema and runtime
-semantics.
+semantics. Populations that casmsocial's event-level schedule model reads follow the
+versioned [population input format](population_input_format.md).
 `Place` agents represent physical locations. `Household` agents represent social
 household units loaded from `households.table`, often named `hh` in input
 schemas; each household links to a physical `Place` and to its member `Person`

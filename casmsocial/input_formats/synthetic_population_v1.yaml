@@ -1,0 +1,80 @@
+# Tables a synthetic population must provide for ColoradoFrontRangeScheduleModel.
+# Explained in docs/population_input_format.md. Population builders test their
+# output against this file, so change it only as that page describes.
+casmsocial_input_version: 1
+
+# Column types are DuckDB types. "nullable" columns may hold nulls. "optional"
+# columns may be left out.
+tables:
+  persons:
+    key: [sp_id]
+    columns:
+      sp_id: {type: BIGINT}
+      sp_hh_id: {type: BIGINT, references: hh.sp_id}
+      sp_work_id: {type: BIGINT, nullable: true, references: places.sp_id}
+      sp_school_id: {type: BIGINT, nullable: true, references: places.sp_id}
+      sp_daycare_id: {type: BIGINT, nullable: true, references: places.sp_id}
+      sp_shopping_id: {type: BIGINT, nullable: true, references: places.sp_id}
+      sp_meal_id: {type: BIGINT, nullable: true, references: places.sp_id}
+      sp_personal_care_id: {type: BIGINT, nullable: true, references: places.sp_id}
+      sp_social_id: {type: BIGINT, nullable: true, references: places.sp_id}
+      sp_recreation_id: {type: BIGINT, nullable: true, references: places.sp_id}
+      sp_healthcare_id: {type: BIGINT, nullable: true, references: places.sp_id}
+      sp_errand_id: {type: BIGINT, nullable: true, references: places.sp_id}
+      sp_other_id: {type: BIGINT, nullable: true, references: places.sp_id}
+  hh:
+    key: [sp_id]
+    columns:
+      sp_id: {type: BIGINT}
+      sp_home_id: {type: BIGINT, references: places.sp_id}
+      hh_size: {type: INTEGER}
+  places:
+    key: [sp_id]
+    columns:
+      sp_id: {type: BIGINT}
+      rank: {type: INTEGER}
+      place_type: {type: VARCHAR}
+      place_name: {type: VARCHAR}
+      latitude: {type: DOUBLE}
+      longitude: {type: DOUBLE}
+  activities:
+    key: [sp_persons_id, activity_sequence]
+    columns:
+      sp_persons_id: {type: BIGINT, references: persons.sp_id}
+      activity_id: {type: INTEGER}
+      activity_sequence: {type: BIGINT}
+      starttime_min: {type: INTEGER}
+      endtime_min: {type: INTEGER}
+      sp_act_id: {type: BIGINT, references: places.sp_id}
+  social_networks:
+    key: [person_id_a, person_id_b, network_kind]
+    columns:
+      person_id_a: {type: BIGINT, references: persons.sp_id}
+      person_id_b: {type: BIGINT, references: persons.sp_id}
+      network_kind: {type: VARCHAR}
+      source_state: {type: VARCHAR, optional: true}
+
+# Needed only to run on more than one rank. Named partitions.<schema>_place_partitions,
+# where <schema> is the schema that holds the tables above.
+partition_table:
+  key: [imputation, total_ranks, place_id]
+  columns:
+    imputation: {type: INTEGER}
+    total_ranks: {type: INTEGER}
+    rank: {type: INTEGER}
+    place_id: {type: BIGINT, references: places.sp_id}
+
+# activities.activity_id
+activity_ids:
+  0: home
+  1: work
+  2: school
+  3: daycare
+  4: shopping
+  5: meal
+  6: personal_care
+  7: social
+  8: recreation
+  9: healthcare
+  10: errand
+  11: other

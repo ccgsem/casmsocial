@@ -11,15 +11,24 @@ runtime export.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 
-from casmsocial.datasets.colorado_front_range.sources import sha256_file
 from casmsocial.ducklake_utils import get_ducklake_connection
 
 TABLES = ("activities", "persons", "hh", "places", "social_networks")
 SCHEMA_NAME = "colorado_front_range"
 PARTITION_TABLE = "partitions.colorado_front_range_place_partitions"
+
+
+def _sha256(path: Path) -> str:
+    """Return a file's SHA-256 digest without loading it into memory."""
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        while chunk := source.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _runtime_inputs(runtime_dir: Path) -> tuple[dict[str, object], Path, dict[str, Path]]:
@@ -41,7 +50,7 @@ def _runtime_inputs(runtime_dir: Path) -> tuple[dict[str, object], Path, dict[st
         output = outputs.get(f"casmsocial/{name}.parquet")
         if not path.is_file():
             raise FileNotFoundError(path)
-        if not isinstance(output, dict) or output.get("sha256") != sha256_file(path):
+        if not isinstance(output, dict) or output.get("sha256") != _sha256(path):
             raise ValueError(f"Colorado runtime table does not match its manifest: {name}")
     return manifest, input_dir, required
 
