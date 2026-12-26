@@ -9,7 +9,7 @@ def test_release_artifact_scan_accepts_code_metadata_and_public_examples(tmp_pat
     artifact = tmp_path / "casmsocial.whl"
     with zipfile.ZipFile(artifact, "w") as archive:
         archive.writestr("casmsocial/model.py", "")
-        archive.writestr("casmsocial/datasets/assets/source_inventory.yaml", "schema_version: 1\n")
+        archive.writestr("casmsocial/assets/source_inventory.yaml", "schema_version: 1\n")
         archive.writestr("examples/mvp/road_builder_places.csv", "place_id,x,y\n")
 
     assert scan_path(artifact) == []

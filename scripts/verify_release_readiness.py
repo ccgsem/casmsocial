@@ -1,4 +1,4 @@
-"""Verify the Colorado dataset builder's release-review state."""
+"""Verify casmsocial's release-review state."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from pathlib import Path
 
 import yaml  # type: ignore[import-untyped]
 
-from casmsocial.datasets.colorado_front_range.release_readiness import evaluate_release_readiness
+from scripts.release_readiness import evaluate_release_readiness
 
 
 def main() -> int:

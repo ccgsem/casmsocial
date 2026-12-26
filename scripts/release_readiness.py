@@ -1,14 +1,22 @@
-"""Evaluate machine controls and explicit approvals for a public dataset-builder release."""
+"""Evaluate machine controls and explicit approvals for a public release."""
 
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
-from casmsocial.datasets.colorado_front_range.profiles import (
-    load_release_review_policy,
-    load_source_licenses,
-)
+import yaml  # type: ignore[import-untyped]
+
+POLICY_PATH = Path(__file__).parents[1] / "release" / "release_review_policy.yaml"
+
+
+def load_release_review_policy() -> dict[str, Any]:
+    """Return the release gates and the approvals that a release needs."""
+    policy = yaml.safe_load(POLICY_PATH.read_text(encoding="utf-8"))
+    if not isinstance(policy, dict):
+        raise ValueError("Release-review policy must be a mapping")
+    return policy
 
 
 def _required_text(record: dict[str, Any], field: str, approval_id: str) -> str:
@@ -68,11 +76,9 @@ def evaluate_release_readiness(
     attestations: dict[str, Any] | None = None,
     *,
     policy: dict[str, Any] | None = None,
-    license_manifest: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Return release readiness without inferring or fabricating human approvals."""
     policy = load_release_review_policy() if policy is None else policy
-    license_manifest = load_source_licenses() if license_manifest is None else license_manifest
     if policy.get("schema_version") != 1:
         raise ValueError("Unsupported release-review policy schema")
 
@@ -89,7 +95,7 @@ def evaluate_release_readiness(
 
     actual_gates = {
         gate["id"]: gate["status"]
-        for gate in license_manifest.get("release_gates", [])
+        for gate in policy.get("release_gates", [])
         if isinstance(gate, dict) and "id" in gate and "status" in gate
     }
     checks = [

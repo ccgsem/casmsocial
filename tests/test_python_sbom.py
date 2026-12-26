@@ -149,11 +149,9 @@ def test_production_policy_does_not_guess_ambiguous_bsd_variant():
         "license": "BSD-2-Clause",
         "evidence": "numba-0.67.0.dist-info/licenses/LICENSE",
     }
-    for name, version in (("pandas", "3.0.5"), ("protobuf", "7.36.1"), ("scipy", "1.18.1")):
+    for name, version in (("pandas", "3.0.5"), ("protobuf", "7.36.1")):
         assert policy["metadata_overrides"][name]["version"] == version
-    for name in ("affine", "colorama", "Jinja2", "mpmath", "nodeenv", "pandas", "scipy", "shapely", "sympy"):
+    for name in ("affine", "colorama", "Jinja2", "mpmath", "nodeenv", "pandas", "sympy"):
         override = policy["metadata_overrides"][name]
         assert override["license"] == "BSD-3-Clause"
         assert override["evidence"]
-
-    assert "LGPL-2.1" in policy["metadata_overrides"]["shapely"]["evidence"]

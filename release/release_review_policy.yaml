@@ -1,0 +1,35 @@
+schema_version: 1
+scope: casmsocial
+release_version: 3.0.0
+
+distribution_plan:
+  code_and_metadata: public_release
+  release_artifacts:
+    - wheel
+    - source_distribution
+    - documentation_site
+    - production_container
+
+release_gates:
+  - id: dependency_license_inventory
+    status: automated_review_required
+    control: CI validates CycloneDX Python and SPDX production-image inventories against version-pinned policies and hashed in-image evidence. The container needs accountable native-license and distribution review.
+  - id: release_artifact_scan
+    status: automated
+    control: scripts/verify_release_artifacts.py checks the Python distributions, documentation site and production image in CI.
+  - id: final_distribution_review
+    status: organization_review_required
+    control: Attestations record the reviewers and evidence, so automated checks cannot stand in for approval.
+
+machine_gate_expectations:
+  dependency_license_inventory: automated_review_required
+  release_artifact_scan: automated
+  final_distribution_review: organization_review_required
+
+required_approvals:
+  - id: container_dependency_license_review
+    resolves_gate: dependency_license_inventory
+    description: Review the generated Python and production-container dependency inventories for the intended distribution.
+  - id: final_distribution_plan
+    resolves_gate: final_distribution_review
+    description: Approve the public code and release artifacts.

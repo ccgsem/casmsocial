@@ -60,14 +60,6 @@ metadata_overrides:
     version: 1.2.1
     license: BSD-3-Clause
     evidence: repast4py-1.2.1.dist-info/licenses/LICENSE.txt and package metadata
-  scipy:
-    version: 1.18.1
-    license: BSD-3-Clause
-    evidence: scipy-1.18.1.dist-info/LICENSE.txt
-  shapely:
-    version: 2.1.2
-    license: BSD-3-Clause
-    evidence: shapely-2.1.2.dist-info/licenses/LICENSE.txt; bundled GEOS is separately LGPL-2.1 in licenses/LICENSE_GEOS
   sympy:
     version: 1.14.0
     license: BSD-3-Clause
