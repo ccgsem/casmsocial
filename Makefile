@@ -81,17 +81,6 @@ mvp: mvp-clean ## Clean artifacts, create the local MVP DuckLake, run the scenar
 	@echo "🚀 Summarizing MVP output"
 	@uv run python scripts/summarize_mvp_output.py
 
-.PHONY: colorado-front-range-fixture
-colorado-front-range-fixture: ## Materialize a validated local Colorado runtime and run its smoke configuration
-	@test -n "$(COLORADO_FRONT_RANGE_RUNTIME_DIR)" || (echo "Set COLORADO_FRONT_RANGE_RUNTIME_DIR to a completed local Colorado runtime output"; exit 2)
-	@echo "🚀 Materializing Colorado Front Range runtime fixture"
-	@uv run python scripts/create_colorado_front_range_fixture_ducklake.py \
-		--runtime-dir $(COLORADO_FRONT_RANGE_RUNTIME_DIR) \
-		--ducklake-path data/datalakehouse_colorado_front_range_fixture
-	@echo "🚀 Running Colorado Front Range fixture"
-	@CASMSOCIAL_DUCKLAKE_PATH=data/datalakehouse_colorado_front_range_fixture \
-	uv run mpirun -n 1 python -m casmsocial config/colorado_front_range_fixture.yaml
-
 .PHONY: mvp-2rank
 mvp-2rank: ## Run the MVP smoke scenario with two MPI ranks
 	@echo "🚀 Removing generated MVP two-rank artifacts"

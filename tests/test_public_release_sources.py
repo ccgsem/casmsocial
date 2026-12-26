@@ -28,8 +28,6 @@ def test_package_uses_approved_mitre_copyright() -> None:
     notices = [
         Path("LICENSE"),
         Path("mkdocs.yml"),
-        Path("docs/colorado_front_range_data_licensing.md"),
-        Path("casmsocial/datasets/colorado_front_range/assets/source_licenses.yaml"),
     ]
 
     for path in notices:

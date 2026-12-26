@@ -2,17 +2,13 @@ from copy import deepcopy
 
 import pytest
 
-from casmsocial.datasets.colorado_front_range import (
-    evaluate_release_readiness,
-    load_release_review_policy,
-    load_source_licenses,
-)
+from scripts.release_readiness import evaluate_release_readiness, load_release_review_policy
 
 
 def _attestations(*approval_ids: str) -> dict:
     return {
         "schema_version": 1,
-        "release_version": "2.7.0",
+        "release_version": "3.0.0",
         "approvals": [
             {
                 "id": approval_id,
@@ -32,7 +28,6 @@ def test_release_readiness_requires_all_explicit_approvals():
     assert result["status"] == "review_required"
     assert result["machine_controls"]["status"] == "passed"
     assert result["missing_approvals"] == [
-        "contributor_authority",
         "container_dependency_license_review",
         "final_distribution_plan",
     ]
@@ -42,8 +37,7 @@ def test_release_readiness_requires_all_explicit_approvals():
 def test_release_readiness_accepts_a_complete_attestation():
     result = evaluate_release_readiness(
         _attestations(
-            "contributor_authority",
-            "container_dependency_license_review",
+                "container_dependency_license_review",
             "final_distribution_plan",
         )
     )
@@ -54,13 +48,10 @@ def test_release_readiness_accepts_a_complete_attestation():
 
 
 def test_release_readiness_keeps_partial_attestations_gated():
-    result = evaluate_release_readiness(_attestations("contributor_authority"))
+    result = evaluate_release_readiness(_attestations("container_dependency_license_review"))
 
     assert result["status"] == "review_required"
-    assert result["missing_approvals"] == [
-        "container_dependency_license_review",
-        "final_distribution_plan",
-    ]
+    assert result["missing_approvals"] == ["final_distribution_plan"]
 
 
 @pytest.mark.parametrize(
@@ -69,17 +60,17 @@ def test_release_readiness_keeps_partial_attestations_gated():
         (_attestations("unknown"), "Unknown release approval"),
         (
             {
-                **_attestations("contributor_authority"),
-                "approvals": _attestations("contributor_authority")["approvals"] * 2,
+                **_attestations("container_dependency_license_review"),
+                "approvals": _attestations("container_dependency_license_review")["approvals"] * 2,
             },
             "Duplicate release approval",
         ),
         (
             {
-                **_attestations("contributor_authority"),
+                **_attestations("container_dependency_license_review"),
                 "approvals": [
                     {
-                        **_attestations("contributor_authority")["approvals"][0],
+                        **_attestations("container_dependency_license_review")["approvals"][0],
                         "approved_at": "2026-08-03 12:00:00",
                     }
                 ],
@@ -87,8 +78,8 @@ def test_release_readiness_keeps_partial_attestations_gated():
             "UTC offset",
         ),
         (
-            {**_attestations("contributor_authority"), "release_version": "2.5.4"},
-            "expected '2.7.0'",
+            {**_attestations("container_dependency_license_review"), "release_version": "2.5.4"},
+            "expected '3.0.0'",
         ),
     ],
 )
@@ -98,10 +89,10 @@ def test_release_readiness_rejects_invalid_attestations(attestations, message):
 
 
 def test_release_readiness_reports_machine_gate_drift():
-    manifest = deepcopy(load_source_licenses())
-    manifest["release_gates"][0]["status"] = "unexpected"
+    policy = deepcopy(load_release_review_policy())
+    policy["release_gates"][0]["status"] = "unexpected"
 
-    result = evaluate_release_readiness(policy=load_release_review_policy(), license_manifest=manifest)
+    result = evaluate_release_readiness(policy=policy)
 
     assert result["status"] == "machine_control_failed"
     assert result["machine_controls"]["status"] == "failed"
